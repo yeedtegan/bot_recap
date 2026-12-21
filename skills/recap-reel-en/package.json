@@ -1,0 +1,8 @@
+{
+  "name": "recap-reel-en-skill",
+  "private": true,
+  "description": "Caption rendering for the recap-reel-en skill",
+  "dependencies": {
+    "sharp": "^0.35.5"
+  }
+}

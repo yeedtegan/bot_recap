@@ -1,0 +1,9 @@
+/node_modules/
+/dist/
+/storage/
+.env
+*.log
+.DS_Store
+# skill: thư viện cài trên từng máy, binary OCR macOS tự biên dịch lần đầu
+skills/*/node_modules/
+skills/*/scripts/ocr

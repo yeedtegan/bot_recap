@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { linkKey, parseCsv, parseRecapSheet, partLabel, recapHints, sheetCsvUrl } from "./sheet";
+
+// Trích nguyên văn CSV trang "film recap" (gviz) — 2026-12-21.
+const CSV = `"STT ","Danh sách film recap","Link các phần/tập","Note","link recap (vi)",""
+"1","THANH NIÊN XUYÊN KHÔNGVỀ ĐÔNG HÁN LOẠN THẾ làm đệ nhất võ tuớbg quét sạch tam quốc","https://www.youtube.com/watch?v=Ok4ZcDbZIbI","","",""
+"","","https://www.youtube.com/watch?v=_-vY-dyBUo0","","",""
+"","","https://www.youtube.com/watch?v=C8si3W6BCWo","","",""
+"2","THANH NIÊN XUYÊN KHÔNG VỀ SÙNG TRINH làm tổng binh giúp Đại Minh hồi sinh","https://www.youtube.com/watch?v=pamtMkrZ2No","phần 1","",""
+"","","https://www.youtube.com/watch?v=r59ORJDI8Ec","phần 2 )tập 1-10)","",""
+"","XUYÊN KHÔNG LÀM HOÀNG ĐẾ PHẾ VẬT đại phá 13.000 quân Thanh, chấn hưng Đại Minh","https://www.youtube.com/watch?v=BtGPbRDeYCY","","",""
+"","","https://www.youtube.com/watch?v=5bx4UA5O4-U","","",""
+"","THANH NIÊN XUYÊN KHÔNG LÀM THIẾU GIA HẦU PHỦ mang tư duy vượt thời đại cho quân đội Đại Minh","","","",""
+`;
+
+test("parseRecapSheet: nhóm phần theo phim, ô tên trống = phần tiếp, phim chưa có link bị bỏ", () => {
+  const parts = parseRecapSheet(CSV);
+  assert.equal(parts.length, 7);
+  assert.deepEqual(
+    parts.map((p) => [p.key, p.title.split(" ").slice(0, 4).join(" "), p.partIndex, p.partCount, p.row]),
+    [
+      ["yt:Ok4ZcDbZIbI", "THANH NIÊN XUYÊN KHÔNGVỀ", 1, 3, 2],
+      ["yt:_-vY-dyBUo0", "THANH NIÊN XUYÊN KHÔNGVỀ", 2, 3, 3],
+      ["yt:C8si3W6BCWo", "THANH NIÊN XUYÊN KHÔNGVỀ", 3, 3, 4],
+      ["yt:pamtMkrZ2No", "THANH NIÊN XUYÊN KHÔNG", 1, 2, 5],
+      ["yt:r59ORJDI8Ec", "THANH NIÊN XUYÊN KHÔNG", 2, 2, 6],
+      ["yt:BtGPbRDeYCY", "XUYÊN KHÔNG LÀM HOÀNG", 1, 2, 7],
+      ["yt:5bx4UA5O4-U", "XUYÊN KHÔNG LÀM HOÀNG", 2, 2, 8],
+    ],
+  );
+  assert.equal(parts[4].note, "phần 2 )tập 1-10)");
+});
+
+test("parseCsv: ngoặc kép, dấu phẩy và xuống dòng trong ô", () => {
+  assert.deepEqual(parseCsv('a,"b,c","d ""e""\nf"\r\n1,2,3'), [["a", "b,c", 'd "e"\nf'], ["1", "2", "3"]]);
+});
+
+test("linkKey: cùng video YouTube nhiều dạng link → cùng khoá", () => {
+  for (const l of ["https://www.youtube.com/watch?v=Ok4ZcDbZIbI&t=30s", "https://youtu.be/Ok4ZcDbZIbI?si=abc", "https://m.youtube.com/shorts/Ok4ZcDbZIbI"]) {
+    assert.equal(linkKey(l), "yt:Ok4ZcDbZIbI", l);
+  }
+  assert.equal(linkKey("https://www.facebook.com/reel/123/?mibextid=xyz#top"), "facebook.com/reel/123");
+});
+
+test("partLabel: phim nhiều link → phần k (không ghi tập); 1 link → trống", () => {
+  assert.equal(partLabel({ partIndex: 2, partCount: 2 }), "phần 2");
+  assert.equal(partLabel({ partIndex: 1, partCount: 3 }), "phần 1");
+  assert.equal(partLabel({ partIndex: 1, partCount: 1 }), "");
+});
+
+test("recapHints + sheetCsvUrl", () => {
+  const [first] = parseRecapSheet(CSV);
+  assert.match(recapHints(first), /phần 1\/3 .*còn phần sau/);
+  assert.equal(
+    sheetCsvUrl("https://docs.google.com/spreadsheets/d/1GsEvsFvSyNqQCXDEgPNiWJEzCyUpKh8M/edit?usp=sharing", "film recap"),
+    "https://docs.google.com/spreadsheets/d/1GsEvsFvSyNqQCXDEgPNiWJEzCyUpKh8M/gviz/tq?tqx=out:csv&sheet=film%20recap",
+  );
+  assert.throws(() => sheetCsvUrl("https://example.com/x", "a"), /không phải link Google Sheet/);
+});

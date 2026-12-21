@@ -1,0 +1,8 @@
+{
+  "name": "recap-phim-skill",
+  "private": true,
+  "description": "Caption rendering for the recap-phim skill",
+  "dependencies": {
+    "sharp": "^0.35.5"
+  }
+}

@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { TaskStore } from "./taskStore";
+import { startCoordinatorServer } from "./api";
+import { RECAP_KIND, RecapSheetDispatcher, recapDoneMessage, recapTaskId, type RecapTaskPayload } from "./recapCoordinator";
+import { RecapWorker, parseRecapPayload } from "./recapWorker";
+import type { SheetPart } from "../recap/sheet";
+
+/** Test recap theo Google Sheet: bot điều phối ↔ recap-worker qua HTTP thật, sheet + Claude giả lập, file trong thư mục tạm. */
+
+const TOKEN = "recap-coordinator-token-123";
+
+function part(n: number, title: string, partIndex: number, partCount: number, note = ""): SheetPart {
+  return { key: `yt:vid${n}`, link: `https://www.youtube.com/watch?v=vid${n}`, title, partIndex, partCount, note, row: n + 1 };
+}
+
+async function setup(parts: SheetPart[], opts: { batch?: number } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "dist-recap-"));
+  const store = await TaskStore.open(path.join(root, "tasks.json"));
+  let now = 1_000_000;
+  let reads = 0;
+  const sent: string[] = [];
+  const published: string[] = [];
+  const sheet = { parts };
+  const disp = new RecapSheetDispatcher({
+    store,
+    sheetUrl: "https://example.invalid/sheet",
+    batch: opts.batch ?? 2,
+    idleMs: 10 * 60_000,
+    statePath: path.join(root, "state.json"),
+    readSheet: async () => {
+      reads++;
+      return sheet.parts;
+    },
+    publish: async (file, name) => {
+      const dest = path.join(root, "serve", name);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.copyFile(file, dest);
+      published.push(dest);
+      return `https://files.example/${name}`;
+    },
+    notify: async (t) => sent.push(t),
+    now: () => now,
+    log: () => {},
+  });
+  return {
+    root,
+    store,
+    disp,
+    sent,
+    published,
+    sheet,
+    reads: () => reads,
+    advance: (ms: number) => (now += ms),
+    async done(taskId: string) {
+      // Giả lập worker nhận + xong việc (không qua HTTP).
+      const lease = await store.lease("w", ["claude"], [RECAP_KIND]);
+      assert.equal(lease?.task.taskId, taskId);
+      await store.complete(taskId, "w");
+    },
+  };
+}
+
+test("recapDoneMessage: 'Phim <tên> phần <k>: <link>' — không ghi tập cụ thể", () => {
+  const base = { title: "Mật Danh", partIndex: 1, partCount: 3, url: "https://x/1.mp4", videoTitle: "[Tập 1-20] Mật Danh ..." };
+  assert.equal(recapDoneMessage(base), "🎬 Phim Mật Danh phần 1: https://x/1.mp4");
+  assert.equal(recapDoneMessage({ ...base, partIndex: 2 }), "🎬 Phim Mật Danh phần 2: https://x/1.mp4");
+  assert.equal(recapDoneMessage({ ...base, partCount: 1 }), "🎬 Phim Mật Danh: https://x/1.mp4");
+});
+
+test("tick: xếp từng lô, chỉ đọc tiếp khi worker nhận hết; hết link mới → 10 phút mới đọc lại; không recap lại", async () => {
+  const parts = [part(1, "Phim A", 1, 3), part(2, "Phim A", 2, 3), part(3, "Phim A", 3, 3), part(4, "Phim B", 1, 1)];
+  const s = await setup(parts, { batch: 2 });
+  assert.equal(await s.disp.tick(), 2);
+  assert.equal(s.reads(), 1);
+  // Còn việc chờ → không đọc sheet.
+  assert.equal(await s.disp.tick(), 0);
+  assert.equal(s.reads(), 1);
+  // Worker nhận hết (leased, chưa xong) → đọc tiếp lô sau.
+  await s.store.lease("w1", ["claude"], [RECAP_KIND]);
+  await s.store.lease("w2", ["claude"], [RECAP_KIND]);
+  assert.equal(await s.disp.tick(), 2);
+  assert.equal(s.reads(), 2);
+  await s.store.lease("w1", ["claude"], [RECAP_KIND]);
+  await s.store.lease("w2", ["claude"], [RECAP_KIND]);
+  // Hết link mới: lần này đọc (lần trước có mới), không thấy gì → các lần sau chờ 10 phút.
+  assert.equal(await s.disp.tick(), 0);
+  assert.equal(s.reads(), 3);
+  assert.equal(await s.disp.tick(), 0);
+  assert.equal(s.reads(), 3);
+  s.advance(10 * 60_000);
+  s.sheet.parts = [...parts, part(5, "Phim A", 4, 4)];
+  assert.equal(await s.disp.tick(), 1);
+  assert.equal(s.reads(), 4);
+  assert.deepEqual(
+    s.disp.items().map((i) => i.key).sort(),
+    ["yt:vid1", "yt:vid2", "yt:vid3", "yt:vid4", "yt:vid5"],
+  );
+  // Sổ lưu trên đĩa: dispatcher mới (bot khởi động lại) không xếp lại link cũ.
+  const again = new RecapSheetDispatcher({
+    store: s.store, sheetUrl: "x", statePath: path.join(s.root, "state.json"), readSheet: async () => s.sheet.parts, log: () => {},
+  });
+  assert.equal(again.items().length, 5);
+});
+
+test("payload gửi worker có gợi ý số phần của phim", async () => {
+  const s = await setup([part(1, "Phim A", 2, 3)]);
+  await s.disp.tick();
+  const t = s.store.get(recapTaskId("yt:vid1"));
+  const payload = parseRecapPayload(t?.payload);
+  assert.equal(payload.link, "https://www.youtube.com/watch?v=vid1");
+  assert.equal(payload.lang, "vi");
+  assert.match(payload.hints, /Phim A/);
+  assert.match(payload.hints, /2\/3|2 \/ 3|phần 2/);
+});
+
+test("end-to-end: recap-worker nhận việc, nộp video → bot điều phối phát link + gửi nhóm đúng format; lỗi hết lượt thử → báo lỗi 1 lần", async () => {
+  const s = await setup([part(1, "Phim A", 1, 2), part(2, "Phim A", 2, 2)]);
+  const server = await startCoordinatorServer({
+    store: s.store, hooks: s.disp.hooks, token: TOKEN,
+    uploadDir: path.join(s.root, "upload"), port: 0, host: "127.0.0.1",
+  });
+  try {
+    await s.disp.tick();
+    const runs: RecapTaskPayload[] = [];
+    const worker = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`,
+      token: TOKEN,
+      workerId: "test-recap",
+      workDir: path.join(s.root, "worker"),
+      heartbeatMs: 60_000,
+      pollMs: 10,
+      log: () => {},
+      checkReady: async () => "ok",
+      videoTitle: async (link) => (link.endsWith("vid1") ? "[Tập 1-20] Phim A hay" : "[Tập 21-31] Phim A hay"),
+      run: async (payload, o) => {
+        runs.push(payload);
+        await fs.mkdir(o.workDir, { recursive: true });
+        const video = path.join(o.workDir, "recap.mp4");
+        await fs.writeFile(video, Buffer.alloc(200_000, 7));
+        return { video, answer: "xong", costUsd: 1.25, minutes: 19 };
+      },
+    });
+    assert.equal(await worker.runOnce(), "done");
+    assert.equal(await worker.runOnce(), "done");
+    assert.equal(await worker.runOnce(), "idle");
+    assert.equal(runs.length, 2);
+    assert.deepEqual(s.sent, [
+      `🎬 Phim Phim A phần 1: https://files.example/recap_vi_${recapTaskId("yt:vid1").slice(6)}.mp4`,
+      `🎬 Phim Phim A phần 2: https://files.example/recap_vi_${recapTaskId("yt:vid2").slice(6)}.mp4`,
+    ]);
+    const items = s.disp.items();
+    assert.ok(items.every((i) => i.status === "done" && i.notified && i.costUsd === 1.25));
+    // Thư mục làm việc của worker được dọn.
+    assert.deepEqual(await fs.readdir(path.join(s.root, "worker", "tasks")).catch(() => []), []);
+
+    // Lỗi thường: hết lượt thử → báo lỗi vào nhóm (1 lần).
+    s.advance(10 * 60_000);
+    s.sheet.parts = [...s.sheet.parts, part(3, "Phim C", 1, 1)];
+    await s.disp.tick();
+    const failing = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "test-recap-2", workDir: path.join(s.root, "worker2"),
+      heartbeatMs: 60_000, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      run: async () => {
+        throw new Error("tải video lỗi");
+      },
+    });
+    assert.equal(await failing.runOnce(), "failed");
+    assert.equal(s.sent.length, 2, "còn lượt thử → chưa báo");
+    assert.equal(await failing.runOnce(), "failed");
+    assert.equal(s.sent.length, 3);
+    assert.match(s.sent[2], /^❌ Recap lỗi — phim Phim C .*tải video lỗi/s);
+    assert.equal(s.disp.items().find((i) => i.key === "yt:vid3")?.status, "failed");
+  } finally {
+    await server.close();
+  }
+});
+
+test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có cookies mới thì chạy lại; dừng khi đang đợi → trả việc về hàng đợi", async () => {
+  const { RecapNoOutputError } = await import("../recap/runRecap");
+  const s = await setup([part(1, "Phim A", 1, 1), part(2, "Phim B", 1, 1)]);
+  const server = await startCoordinatorServer({
+    store: s.store, hooks: s.disp.hooks, token: TOKEN,
+    uploadDir: path.join(s.root, "upload"), port: 0, host: "127.0.0.1",
+  });
+  try {
+    await s.disp.tick();
+    // Cookies YouTube giả: hết hạn tới khi "upload" (renewedAt > mốc đợi).
+    let expired = true;
+    let renewedAt = 0;
+    const needed: string[] = [];
+    const runs: (string | undefined)[] = [];
+    let failFirst = false;
+    const worker = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "cookie-worker", workDir: path.join(s.root, "w"),
+      heartbeatMs: 60_000, cookiePollMs: 5, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      cookies: {
+        siteOf: () => "youtube",
+        expired: () => expired,
+        renewedSince: (_site, since) => renewedAt > since,
+        failureSite: (_link, text) => (/sign in to confirm/i.test(text) ? "youtube" : null),
+      },
+      onCookiesNeeded: (e) => {
+        needed.push(`${e.site}: ${e.reason}`);
+        // Admin gửi cookies mới sau 1 lúc.
+        setTimeout(() => {
+          expired = false;
+          renewedAt = Date.now() + 1;
+        }, 20);
+      },
+      run: async (_payload, o) => {
+        runs.push(o.turnPrefix);
+        if (failFirst) {
+          failFirst = false;
+          throw new RecapNoOutputError("ERROR: Sign in to confirm you're not a bot", "không có recap.mp4");
+        }
+        await fs.mkdir(o.workDir, { recursive: true });
+        const video = path.join(o.workDir, "recap.mp4");
+        await fs.writeFile(video, Buffer.alloc(200_000, 7));
+        return { video, answer: "xong", minutes: 1 };
+      },
+    });
+
+    // 1) File cookies hết hạn trước khi chạy → đợi, không chạy Claude tới khi có cookies mới.
+    assert.equal(await worker.runOnce(), "done");
+    assert.deepEqual(needed, ["youtube: file cookies đã hết hạn theo ngày ghi trong file"]);
+    assert.deepEqual(runs, [undefined]);
+
+    // 2) yt-dlp đòi đăng nhập giữa chừng → đợi cookies mới, chạy lại với lượt Claude mới (r1), không báo lỗi.
+    failFirst = true;
+    assert.equal(await worker.runOnce(), "done");
+    assert.deepEqual(needed.slice(1), ["youtube: tải video bị đòi đăng nhập"]);
+    assert.deepEqual(runs.slice(1), [undefined, "r1"]);
+    assert.equal(s.sent.length, 2);
+    assert.ok(s.sent.every((t) => t.startsWith("🎬 Phim ")));
+
+    // 3) Đang đợi cookies mà worker dừng → trả việc về hàng đợi (không tính lần thử, không báo lỗi).
+    s.advance(10 * 60_000);
+    s.sheet.parts = [...s.sheet.parts, part(3, "Phim C", 1, 1)];
+    await s.disp.tick();
+    expired = true;
+    const stopper = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "cookie-worker-2", workDir: path.join(s.root, "w2"),
+      heartbeatMs: 60_000, cookiePollMs: 5, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      cookies: { siteOf: () => "youtube", expired: () => true, renewedSince: () => false, failureSite: () => null },
+      onCookiesNeeded: () => void setTimeout(() => stopper.stop("drain"), 10),
+      run: async () => assert.fail("không được chạy recap khi cookies hết hạn"),
+    });
+    assert.equal(await stopper.runOnce(), "failed");
+    const t = s.store.get(recapTaskId("yt:vid3"));
+    assert.equal(t?.status, "pending");
+    assert.equal(t?.attempts, 0);
+    assert.equal(s.sent.length, 2, "trả việc về hàng đợi → không báo lỗi vào nhóm");
+  } finally {
+    await server.close();
+  }
+});
