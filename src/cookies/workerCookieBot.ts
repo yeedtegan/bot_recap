@@ -10,6 +10,8 @@
  *   (admin phải /start bot trước thì bot mới nhắn được).
  * - Recap đang đợi cookies (RecapWorker.onCookiesNeeded → notifyCookiesNeeded): báo 1 lần / site cho tới khi file được thay;
  *   nhận file mới → onCookiesSaved (worker kiểm lại ngay, chạy tiếp recap đang đợi).
+ * - Khởi động → nhắn "vừa khởi động" + trạng thái cookies tới mọi nơi nhận báo (log ghi nơi nào gửi không được).
+ * - /test (admin): gửi tin thử tới mọi nơi bot báo (nhóm hoặc từng admin) rồi trả kết quả từng nơi — kiểm trước khi cần báo thật.
  * - Không bao giờ in giá trị cookie ra log / tin nhắn; xoá tin chứa file ngay khi nhận.
  */
 import { Markup, Telegraf, type Context } from "telegraf";
@@ -31,9 +33,21 @@ export interface WorkerCookieBot {
   stop: () => void;
   /** Recap trên máy này đang đợi cookies mới của `site` — báo admin (1 lần / site tới khi file được thay). */
   notifyCookiesNeeded: (e: { site: CookieSite; link: string; reason: string }) => Promise<void>;
+  /** Gửi tin thử tới mọi nơi nhận báo; trả 1 dòng kết quả / nơi. */
+  sendTest: (by?: string) => Promise<string[]>;
+}
+
+/** Lỗi Telegram khi nhắn → gợi ý cách sửa. */
+export function explainSendError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/can't initiate conversation|chat not found|bot was blocked/i.test(msg)) return `${msg} — admin cần mở chat riêng với bot và bấm /start (không chặn bot).`;
+  if (/not a member|kicked|have no rights/i.test(msg)) return `${msg} — thêm bot vào nhóm và cho quyền gửi tin.`;
+  return msg;
 }
 
 const MAX_COOKIE_FILE = 2_000_000;
+/** sendTest(STARTUP): tin báo khởi động thay cho tin thử. */
+const STARTUP = "startup";
 
 /** Nội dung trạng thái cookies của máy này. */
 export function workerCookieStatusText(workerId: string): string {
@@ -67,6 +81,22 @@ export function startWorkerCookieBot(opts: WorkerCookieBotOptions): WorkerCookie
   bot.start(async (ctx) => {
     if (!allowed(ctx)) return;
     await ctx.reply(`Bot cookies của recap-worker ${opts.workerId}.\n\n${workerCookieStatusText(opts.workerId)}`, menu);
+  });
+
+  // /test: gửi tin thử tới mọi nơi bot báo (nhóm RECAP_WORKER_BOT_CHAT_ID hoặc từng admin) — kiểm admin đã /start bot chưa,
+  // bot có trong nhóm chưa, trước khi cần báo cookies thật.
+  bot.command("test", async (ctx) => {
+    if (!allowed(ctx)) return;
+    if (!isAdmin(ctx.from.id)) {
+      await ctx.reply("Chỉ admin được dùng /test.", menu);
+      return;
+    }
+    if (!alertTargets.length) {
+      await ctx.reply("Chưa có nơi nhận báo: đặt ADMINS (hoặc RECAP_WORKER_BOT_CHAT_ID) cho worker.", menu);
+      return;
+    }
+    const results = await sendTest(`gửi bởi ${ctx.from.first_name ?? ctx.from.id}`);
+    await ctx.reply([`🧪 Kết quả gửi thử từ máy ${opts.workerId}:`, ...results].join("\n"), menu);
   });
 
   bot.hears(button, async (ctx) => {
@@ -151,9 +181,35 @@ export function startWorkerCookieBot(opts: WorkerCookieBotOptions): WorkerCookie
     }
   };
 
+  const sendTest: WorkerCookieBot["sendTest"] = async (by) => {
+    const head = by === STARTUP ? `🟢 [${opts.workerId}] Recap-worker vừa khởi động — bot cookies đang chạy.` : `🧪 [${opts.workerId}] Tin thử của bot cookies${by ? ` (${by})` : ""}.`;
+    const text = [head, "", workerCookieStatusText(opts.workerId), "", `Nhận được tin này = bot báo được cookies hết hạn tới đây. Gửi cookies mới: nút "${button}".`].join("\n");
+    const results: string[] = [];
+    for (const chatId of alertTargets) {
+      try {
+        await bot.telegram.sendMessage(chatId, text, menu);
+        results.push(`✅ ${chatId}`);
+      } catch (err) {
+        results.push(`❌ ${chatId}: ${explainSendError(err)}`);
+      }
+    }
+    log(`gửi thử: ${results.join(" | ")}`);
+    return results;
+  };
+
   let stopped = false;
   bot
-    .launch(() => log(`đang chạy — ${groupId !== 0 ? `nhóm ${groupId} + ` : ""}chat riêng với admin, nút "${button}".`))
+    .launch(() => {
+      log(`đang chạy — ${groupId !== 0 ? `nhóm ${groupId} + ` : ""}chat riêng với admin, nút "${button}", /test gửi tin thử.`);
+      void bot.telegram
+        .setMyCommands([
+          { command: "start", description: "Trạng thái cookies của máy" },
+          { command: "test", description: "Gửi tin thử cho admin / nhóm" },
+        ])
+        .catch(() => {});
+      // Báo admin / nhóm mỗi lần khởi động (kèm trạng thái cookies) — cũng là cách thấy ngay admin nào chưa /start bot.
+      if (alertTargets.length) void sendTest(STARTUP);
+    })
     .catch((err) => {
       if (!stopped) log(`không chạy được bot Telegram (kiểm tra RECAP_WORKER_BOT_TOKEN, mỗi worker 1 bot riêng): ${err instanceof Error ? err.message : err}`);
     });
@@ -168,5 +224,5 @@ export function startWorkerCookieBot(opts: WorkerCookieBotOptions): WorkerCookie
       // bot chưa kịp chạy
     }
   };
-  return { stop, notifyCookiesNeeded };
+  return { stop, notifyCookiesNeeded, sendTest };
 }

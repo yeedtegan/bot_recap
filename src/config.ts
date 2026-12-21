@@ -2,6 +2,7 @@
  * Cấu hình từ .env (nạp bằng `import "dotenv/config"` ở điểm vào: src/index.ts, scripts/recap-worker.ts).
  * Biến bắt buộc của bot (BOT_TOKEN, GROUP_CHAT_ID) chỉ kiểm khi khởi động bot (requireBotConfig) — worker / test không cần.
  */
+import os from "node:os";
 import path from "node:path";
 
 const num = (v: string | undefined, def: number) => {
@@ -45,4 +46,14 @@ export function isAdmin(userId: number): boolean {
 
 export function isAllowedGroup(chatId: number): boolean {
   return chatId === config.groupChatId || (config.groupChatIdTest !== 0 && chatId === config.groupChatIdTest);
+}
+
+/**
+ * Thêm ~/.local/bin vào PATH (deploy/setup-vps.sh cài yt-dlp, edge-tts bằng pipx vào đó). pm2 / systemd thường chạy với PATH
+ * không có thư mục này → worker báo "missing:yt-dlp", skill không tải được video. Gọi ở điểm vào (bot, recap-worker).
+ */
+export function ensureUserBinOnPath(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): void {
+  const dir = path.join(home, ".local", "bin");
+  const parts = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  if (!parts.includes(dir)) env.PATH = [dir, ...parts].join(path.delimiter);
 }

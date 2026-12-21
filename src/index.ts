@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { Telegraf } from "telegraf";
-import { config, requireBotConfig } from "./config";
+import { config, ensureUserBinOnPath, requireBotConfig } from "./config";
 import { registerHandlers } from "./bot";
 import { startCookieExpiryMonitor } from "./cookies/siteCookies";
 import { startCoordinator, type CoordinatorState } from "./dist/coordinator";
@@ -13,6 +13,7 @@ process.on("unhandledRejection", (err) => console.error("[bot] unhandledRejectio
 process.on("uncaughtException", (err) => console.error("[bot] uncaughtException:", err));
 
 async function main(): Promise<void> {
+  ensureUserBinOnPath();
   requireBotConfig();
   const bot = new Telegraf(config.botToken, { handlerTimeout: 120_000 });
   let dist: CoordinatorState | null = null;

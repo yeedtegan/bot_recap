@@ -6,6 +6,7 @@ import { ProxyAgent } from "undici";
 import { RecapWorker } from "../src/dist/recapWorker";
 import { isPrivateHost } from "../src/claude/broker";
 import { startWorkerCookieBot, type WorkerCookieBot } from "../src/cookies/workerCookieBot";
+import { ensureUserBinOnPath } from "../src/config";
 
 /**
  * Recap-worker cho bot điều phối — chạy trên máy phụ: `npm run recap-worker` (tách riêng khỏi video-worker).
@@ -33,6 +34,7 @@ import { startWorkerCookieBot, type WorkerCookieBot } from "../src/cookies/worke
  */
 
 async function main(): Promise<void> {
+  ensureUserBinOnPath();
   const baseUrl = process.env.DIST_COORDINATOR_URL?.replace(/\/$/, "");
   const token = process.env.DIST_TOKEN;
   if (!baseUrl || !token || token.length < 16) throw new Error("Cần DIST_COORDINATOR_URL và DIST_TOKEN (ít nhất 16 ký tự).");
