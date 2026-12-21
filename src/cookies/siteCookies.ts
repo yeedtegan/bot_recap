@@ -1,6 +1,8 @@
 /**
  * Cookies đăng nhập Facebook / YouTube cho yt-dlp (skill recap: scripts/download.sh đọc ~/.config/fb-cookies.txt và
  * ~/.config/yt-cookies.txt — đổi bằng FB_COOKIES_FILE / YT_COOKIES_FILE).
+ * Recap-worker: MỖI worker (RECAP_WORKER_ID, cả từng luồng -2, -3… trong 1 tiến trình) 1 bộ file cookies riêng —
+ * useWorkerCookieFiles; các hàm dưới nhận `files` (CookieFiles) của worker đó, bỏ trống = file mặc định (bot chính).
  *
  * - Nút "🍪 Cookies FB/YouTube": admin gửi file cookies (Netscape cookies.txt hoặc JSON của Cookie-Editor) → nhận diện
  *   site theo domain, kiểm cookie đăng nhập (FB: c_user + xs; YouTube: SID / __Secure-1PSID / __Secure-3PSID / LOGIN_INFO),
@@ -49,9 +51,60 @@ const DAY_MS = 86_400_000;
 export const COOKIES_WARN_DAYS = Math.max(0, Number(process.env.COOKIES_WARN_DAYS ?? 3) || 3);
 const CHECK_INTERVAL_MS = 6 * 3600_000;
 
-export function cookiesPath(site: CookieSite): string {
+/** Bộ file cookies của 1 worker (site → đường dẫn). Thiếu site → file mặc định (env / ~/.config). */
+export type CookieFiles = Partial<Record<CookieSite, string>>;
+
+export function cookiesPath(site: CookieSite, files?: CookieFiles): string {
+  if (files?.[site]) return path.resolve(files[site]!);
   const e = ENV_PATH[site];
   return path.resolve(process.env[e.env] || path.join(os.homedir(), ".config", e.file));
+}
+
+/** Thư mục gốc chứa cookies riêng của từng recap-worker: <gốc>/<workerId>/. */
+export function workerCookiesBaseDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.resolve(env.RECAP_WORKER_COOKIES_DIR?.trim() || path.join(os.homedir(), ".config", "recap-cookies"));
+}
+
+export interface WorkerCookieFiles {
+  dir: string;
+  files: Record<CookieSite, string>;
+  /** Trạng thái báo hạn cookies của worker này. */
+  alertsFile: string;
+  /** Site vừa chép từ file dùng chung cũ (~/.config/…) sang thư mục riêng (lần đầu nâng cấp). */
+  copiedFromShared: CookieSite[];
+}
+
+/** Biến env của lượt Claude để skills/.../download.sh (yt-dlp) đọc đúng file cookies của worker. */
+export function cookieFilesEnv(files: CookieFiles): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const site of COOKIE_SITES) if (files[site]) env[ENV_PATH[site].env] = path.resolve(files[site]!);
+  return env;
+}
+
+/**
+ * Bộ file cookies RIÊNG của recap-worker `workerId`: <gốc>/<workerId>/{fb,yt}-cookies.txt (+ alerts-state.json). Bot cookies
+ * của worker ghi vào đó, lượt Claude của worker nhận FB_COOKIES_FILE / YT_COOKIES_FILE trỏ tới đó (cookieFilesEnv) — FB_/YT_COOKIES_FILE
+ * trong .env bị bỏ qua (dùng chung sẽ lẫn tài khoản giữa các worker).
+ * `copyShared`: thư mục riêng chưa có file mà có file dùng chung cũ ~/.config/<file> → chép sang (quyền 600) để không mất cookies
+ * đang chạy khi nâng cấp — chỉ bật cho 1 worker / máy (các worker khác cần cookies tài khoản KHÁC, gửi qua bot cookies).
+ */
+export function useWorkerCookieFiles(workerId: string, opts: { copyShared?: boolean; env?: NodeJS.ProcessEnv } = {}): WorkerCookieFiles {
+  const dir = path.join(workerCookiesBaseDir(opts.env ?? process.env), workerId.replace(/[^A-Za-z0-9_.-]/g, "-"));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const files = {} as Record<CookieSite, string>;
+  const copiedFromShared: CookieSite[] = [];
+  for (const site of COOKIE_SITES) {
+    const e = ENV_PATH[site];
+    const own = path.join(dir, e.file);
+    const shared = path.join(os.homedir(), ".config", e.file);
+    if (opts.copyShared && !fs.existsSync(own) && fs.existsSync(shared) && fs.statSync(shared).size > 0) {
+      fs.copyFileSync(shared, own);
+      fs.chmodSync(own, 0o600);
+      copiedFromShared.push(site);
+    }
+    files[site] = own;
+  }
+  return { dir, files, alertsFile: path.join(dir, "alerts-state.json"), copiedFromShared };
 }
 
 /** Site của 1 link (yt-dlp) — chỉ Facebook / YouTube dùng cookies của bot. */
@@ -178,7 +231,7 @@ function writeSecure(file: string, content: string): void {
  * Nhận nội dung file cookies upload → ghi file từng site hợp lệ. Không site nào hợp lệ → lỗi (nêu cookie thiếu / đã hết hạn).
  * Ghi xong xoá trạng thái đã báo của site đó (bản file mới báo lại từ đầu).
  */
-export function saveUploadedCookies(text: string, now = Date.now()): SavedSite[] {
+export function saveUploadedCookies(text: string, now = Date.now(), files?: CookieFiles, alertsPath = alertsFile()): SavedSite[] {
   const cookies = parseCookies(text);
   const saved: SavedSite[] = [];
   const problems: string[] = [];
@@ -194,16 +247,16 @@ export function saveUploadedCookies(text: string, now = Date.now()): SavedSite[]
       continue;
     }
     const keep = cookies.filter((c) => siteOfDomain(c.domain) === site && (c.expires === 0 || c.expires * 1000 > now));
-    const file = cookiesPath(site);
+    const file = cookiesPath(site, files);
     writeSecure(file, toNetscape(keep));
     saved.push({ site, path: file, expiresAt: info.expiresAt, count: keep.length });
   }
   if (!saved.length) {
     throw new Error(problems.length ? problems.join("\n") : "File không có cookie của facebook.com hay youtube.com.");
   }
-  const alerts = readAlerts();
+  const alerts = readAlerts(alertsPath);
   for (const s of saved) delete alerts[s.site];
-  writeAlerts(alerts);
+  writeAlerts(alerts, alertsPath);
   return saved;
 }
 
@@ -218,8 +271,8 @@ export interface CookieStatus {
 }
 
 /** Trạng thái file cookies đang dùng trên đĩa (đọc lại mỗi lần — file có thể sửa tay). */
-export function cookieStatus(site: CookieSite): CookieStatus {
-  const file = cookiesPath(site);
+export function cookieStatus(site: CookieSite, files?: CookieFiles): CookieStatus {
+  const file = cookiesPath(site, files);
   try {
     const st = fs.statSync(file);
     const info = inspectSite(parseCookies(fs.readFileSync(file, "utf-8")), site);
@@ -230,16 +283,16 @@ export function cookieStatus(site: CookieSite): CookieStatus {
 }
 
 /** File cookies của site đã hết hạn theo ngày trong file (có file mà hết hạn / thiếu cookie đăng nhập). Không có file → false. */
-export function cookiesExpired(site: CookieSite, now = Date.now()): boolean {
-  const s = cookieStatus(site);
+export function cookiesExpired(site: CookieSite, now = Date.now(), files?: CookieFiles): boolean {
+  const s = cookieStatus(site, files);
   if (!s.exists) return false;
   return !s.loggedIn || (s.expiresAt !== null && s.expiresAt <= now);
 }
 
 /** Cookies của site đã được thay (file mới hơn mốc `sinceMs`) và còn dùng được. */
-export function cookiesRenewedSince(site: CookieSite, sinceMs: number, now = Date.now()): boolean {
-  const s = cookieStatus(site);
-  return s.exists && s.mtimeMs > sinceMs && !cookiesExpired(site, now);
+export function cookiesRenewedSince(site: CookieSite, sinceMs: number, now = Date.now(), files?: CookieFiles): boolean {
+  const s = cookieStatus(site, files);
+  return s.exists && s.mtimeMs > sinceMs && !cookiesExpired(site, now, files);
 }
 
 const COOKIE_ERROR_RE =
@@ -301,6 +354,10 @@ export function alertLevel(s: Pick<CookieStatus, "exists" | "loggedIn" | "expire
 export interface CookieAlertOptions {
   button?: string;
   prefix?: string;
+  /** File cookies của worker (mặc định: file của bot chính). */
+  files?: CookieFiles;
+  /** Trạng thái đã báo (mặc định COOKIES_ALERTS_FILE / storage/site-cookies-alerts.json). */
+  alertsFile?: string;
 }
 
 /** Các tin cần gửi lần kiểm này; ghi lại mức đã báo (mỗi mức 1 lần / bản file). */
@@ -311,7 +368,7 @@ export function collectCookieAlerts(now = Date.now(), file = alertsFile(), opts:
   const msgs: string[] = [];
   let changed = false;
   for (const site of COOKIE_SITES) {
-    const s = cookieStatus(site);
+    const s = cookieStatus(site, opts.files);
     const level = alertLevel(s, now);
     if (!level) continue;
     let rec = alerts[site];
@@ -322,7 +379,7 @@ export function collectCookieAlerts(now = Date.now(), file = alertsFile(), opts:
     changed = true;
     msgs.push(
       level === "expired"
-        ? `${prefix}🍪❌ Cookies ${SITE_LABEL[site]} ${s.loggedIn ? describeExpiry(s.expiresAt, now) : "không còn cookie đăng nhập"} — recap link ${SITE_LABEL[site]} sẽ đợi tới khi gửi file mới qua nút "${button}".`
+        ? `${prefix}🍪❌ Cookies ${SITE_LABEL[site]} ${s.loggedIn ? describeExpiry(s.expiresAt, now) : "không còn cookie đăng nhập"} — link ${SITE_LABEL[site]} công khai vẫn tải không cookie; link bị đòi đăng nhập sẽ đợi tới khi gửi file mới qua nút "${button}".`
         : `${prefix}🍪⚠️ Cookies ${SITE_LABEL[site]} sắp hết hạn: ${describeExpiry(s.expiresAt, now)}. Đăng nhập lại rồi gửi file mới qua nút "${button}".`,
     );
   }
@@ -330,25 +387,29 @@ export function collectCookieAlerts(now = Date.now(), file = alertsFile(), opts:
   return msgs;
 }
 
-let monitor: NodeJS.Timeout | null = null;
+/** Bộ theo dõi đang chạy, theo file trạng thái (mỗi worker 1 bộ; gọi lại cùng file không tạo thêm). */
+const monitors = new Map<string, NodeJS.Timeout>();
 
 /** Kiểm hạn lúc khởi động + mỗi 6 giờ, báo vào các chat `chatIds` (1 số hoặc danh sách). Trả hàm dừng. */
 export function startCookieExpiryMonitor(tg: Telegram, chatIds: number | number[], opts: CookieAlertOptions = {}): () => void {
+  const key = path.resolve(opts.alertsFile ?? alertsFile());
   const stop = () => {
-    if (monitor) clearInterval(monitor);
-    monitor = null;
+    const t = monitors.get(key);
+    if (t) clearInterval(t);
+    monitors.delete(key);
   };
-  if (monitor) return stop;
+  if (monitors.has(key)) return stop;
   const targets = Array.isArray(chatIds) ? chatIds : [chatIds];
   const run = async () => {
-    for (const m of collectCookieAlerts(Date.now(), alertsFile(), opts)) {
+    for (const m of collectCookieAlerts(Date.now(), key, opts)) {
       for (const chatId of targets) {
         await tg.sendMessage(chatId, m).catch((err) => console.warn(`[cookies] không gửi được báo hạn tới ${chatId}:`, err instanceof Error ? err.message : err));
       }
     }
   };
   void run();
-  monitor = setInterval(() => void run(), CHECK_INTERVAL_MS);
-  monitor.unref?.();
+  const t = setInterval(() => void run(), CHECK_INTERVAL_MS);
+  t.unref?.();
+  monitors.set(key, t);
   return stop;
 }

@@ -188,8 +188,7 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
   });
   try {
     await s.disp.tick();
-    // Cookies YouTube giả: hết hạn tới khi "upload" (renewedAt > mốc đợi).
-    let expired = true;
+    // Cookies YouTube giả: hết phiên tới khi "upload" (renewedAt > mốc đợi).
     let renewedAt = 0;
     const needed: string[] = [];
     const runs: (string | undefined)[] = [];
@@ -199,7 +198,6 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
       heartbeatMs: 60_000, cookiePollMs: 5, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
       cookies: {
         siteOf: () => "youtube",
-        expired: () => expired,
         renewedSince: (_site, since) => renewedAt > since,
         failureSite: (_link, text) => (/sign in to confirm/i.test(text) ? "youtube" : null),
       },
@@ -207,7 +205,6 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
         needed.push(`${e.site}: ${e.reason}`);
         // Admin gửi cookies mới sau 1 lúc.
         setTimeout(() => {
-          expired = false;
           renewedAt = Date.now() + 1;
         }, 20);
       },
@@ -224,15 +221,15 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
       },
     });
 
-    // 1) File cookies hết hạn trước khi chạy → đợi, không chạy Claude tới khi có cookies mới.
+    // 1) Không đợi cookies trước khi chạy (file cookies hết hạn cũng thế) — skill tải không cookie trước, video công khai tải được.
     assert.equal(await worker.runOnce(), "done");
-    assert.deepEqual(needed, ["youtube: file cookies đã hết hạn theo ngày ghi trong file"]);
+    assert.deepEqual(needed, []);
     assert.deepEqual(runs, [undefined]);
 
     // 2) yt-dlp đòi đăng nhập giữa chừng → đợi cookies mới, chạy lại với lượt Claude mới (r1), không báo lỗi.
     failFirst = true;
     assert.equal(await worker.runOnce(), "done");
-    assert.deepEqual(needed.slice(1), ["youtube: tải video bị đòi đăng nhập"]);
+    assert.deepEqual(needed, ["youtube: tải video bị đòi đăng nhập"]);
     assert.deepEqual(runs.slice(1), [undefined, "r1"]);
     assert.equal(s.sent.length, 2);
     assert.ok(s.sent.every((t) => t.startsWith("🎬 Phim ")));
@@ -241,15 +238,19 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
     s.advance(10 * 60_000);
     s.sheet.parts = [...s.sheet.parts, part(3, "Phim C", 1, 1)];
     await s.disp.tick();
-    expired = true;
+    let stopperRuns = 0;
     const stopper = new RecapWorker({
       baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "cookie-worker-2", workDir: path.join(s.root, "w2"),
       heartbeatMs: 60_000, cookiePollMs: 5, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
-      cookies: { siteOf: () => "youtube", expired: () => true, renewedSince: () => false, failureSite: () => null },
+      cookies: { siteOf: () => "youtube", renewedSince: () => false, failureSite: () => "youtube" },
       onCookiesNeeded: () => void setTimeout(() => stopper.stop("drain"), 10),
-      run: async () => assert.fail("không được chạy recap khi cookies hết hạn"),
+      run: async () => {
+        stopperRuns++;
+        throw new RecapNoOutputError("ERROR: Sign in to confirm you're not a bot", "không có recap.mp4");
+      },
     });
     assert.equal(await stopper.runOnce(), "failed");
+    assert.equal(stopperRuns, 1, "chạy thử 1 lần, bị đòi đăng nhập thì đợi, không chạy lại khi chưa có cookies");
     const t = s.store.get(recapTaskId("yt:vid3"));
     assert.equal(t?.status, "pending");
     assert.equal(t?.attempts, 0);
@@ -275,7 +276,7 @@ test("recap-worker khởi động lại khi đang làm dở → nhận lại ch�
     const w1 = new RecapWorker({
       baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "vps2-recap", workDir,
       heartbeatMs: 60_000, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
-      cookies: { siteOf: () => null, expired: () => false, renewedSince: () => false, failureSite: () => null },
+      cookies: { siteOf: () => null, renewedSince: () => false, failureSite: () => null },
       run: async (payload, o) => {
         await fs.mkdir(o.workDir, { recursive: true });
         await fs.writeFile(path.join(o.workDir, "script.json"), "dở dang");
@@ -298,7 +299,7 @@ test("recap-worker khởi động lại khi đang làm dở → nhận lại ch�
     const w2 = new RecapWorker({
       baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "vps2-recap", workDir,
       heartbeatMs: 60_000, log: (m) => logs.push(m), checkReady: async () => "ok", videoTitle: async () => undefined,
-      cookies: { siteOf: () => null, expired: () => false, renewedSince: () => false, failureSite: () => null },
+      cookies: { siteOf: () => null, renewedSince: () => false, failureSite: () => null },
       run: async (payload, o) => {
         const hadDir = await fs.readFile(path.join(o.workDir, "script.json"), "utf-8").then(() => true, () => false);
         seen.push({ taskId: payload.link, hadDir, turnPrefix: o.turnPrefix });

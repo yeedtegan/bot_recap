@@ -159,6 +159,8 @@ export interface RunClaudeOptions {
   timeoutMs: number;
   tools: CliTools;
   effort?: string;
+  /** Biến env thêm cho lượt này (vd FB_/YT_COOKIES_FILE riêng của recap-worker). */
+  env?: Record<string, string>;
 }
 
 /** Chạy 1 lượt `claude -p` (tin nhắn qua file → stdin). */
@@ -219,6 +221,7 @@ async function startTurn(p: TurnPaths, opts: RunClaudeOptions): Promise<"done" |
   const bin = config.claudeCliBin || findCliBin("claude") || "claude";
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...opts.env,
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(config.claudeCliMaxOutputTokens),
     CLAUDE_TURN_BIN: bin,
     CLAUDE_TURN_IN: p.in,

@@ -6,6 +6,7 @@ import { ProxyAgent } from "undici";
 import { RecapWorker } from "../src/dist/recapWorker";
 import { isPrivateHost } from "../src/claude/broker";
 import { startWorkerCookieBot, type WorkerCookieBot } from "../src/cookies/workerCookieBot";
+import { useWorkerCookieFiles } from "../src/cookies/siteCookies";
 import { ensureUserBinOnPath } from "../src/config";
 
 /**
@@ -30,6 +31,9 @@ import { ensureUserBinOnPath } from "../src/config";
  *                           cookies hết phiên → recap giữ việc, báo admin qua bot này, có file mới thì chạy tiếp
  *   RECAP_WORKER_BOT_CHAT_ID nhóm nhận lệnh + báo hạn cookies (tuỳ chọn; trống = chat riêng với admin)
  *   ADMINS                  id Telegram admin được gửi cookies (phân tách bằng dấu phẩy)
+ *   RECAP_WORKER_COOKIES_DIR thư mục gốc cookies riêng từng worker (mặc định ~/.config/recap-cookies) → <gốc>/<id worker>/
+ *                           fb-cookies.txt, yt-cookies.txt. MỖI worker 1 bộ riêng — cả từng luồng (<id>, <id>-2, …) lẫn nhiều tiến trình
+ *                           trên 1 máy; bot cookies có 1 nút / worker. FB_/YT_COOKIES_FILE trong .env bị bỏ qua.
  * Ctrl+C lần 1: làm nốt phim đang recap rồi thoát; lần 2: thoát ngay (bot điều phối tự thu hồi lease, giao lại việc).
  */
 
@@ -56,6 +60,17 @@ async function main(): Promise<void> {
   } catch {
     version = undefined;
   }
+  // Cookies FB / YouTube riêng của TỪNG worker (luồng). Chỉ worker đầu nhận lại file dùng chung cũ ~/.config khi nâng cấp —
+  // worker khác cần cookies tài khoản khác, gửi qua nút của nó trên bot cookies.
+  const laneIds = Array.from({ length: lanes }, (_, i) => (i === 0 ? workerId : `${workerId}-${i + 1}`));
+  const laneCookies = laneIds.map((id, i) => ({ id, ...useWorkerCookieFiles(id, { copyShared: i === 0 }) }));
+  for (const c of laneCookies) {
+    console.log(`[recap-worker ${c.id}] cookies riêng: ${c.dir}`);
+    if (c.copiedFromShared.length) console.warn(`[recap-worker ${c.id}] đã chép cookies dùng chung ~/.config (${c.copiedFromShared.join(", ")}) sang thư mục riêng.`);
+  }
+  if (process.env.FB_COOKIES_FILE || process.env.YT_COOKIES_FILE) {
+    console.warn(`[recap-worker ${workerId}] bỏ qua FB_COOKIES_FILE / YT_COOKIES_FILE trong env — mỗi worker dùng file riêng ở thư mục trên.`);
+  }
   const proxyUrl = process.env.DIST_WORKER_PROXY?.trim();
   const workDir = path.resolve(process.env.RECAP_WORKER_DIR ?? "./storage/recap-worker");
   // Bot cookies riêng của máy này (tuỳ chọn): báo admin khi recap đợi cookies, nhận file mới → worker chạy tiếp ngay.
@@ -68,12 +83,13 @@ async function main(): Promise<void> {
     cookieBot = startWorkerCookieBot({
       token: botToken,
       workerId,
+      workers: laneCookies.map((c) => ({ id: c.id, files: c.files, alertsFile: c.alertsFile })),
       admins,
       chatId: Number(process.env.RECAP_WORKER_BOT_CHAT_ID ?? 0) || 0,
-      onCookiesSaved: () => workers.forEach((w) => w.poke()),
+      onCookiesSaved: (id) => workers[laneIds.indexOf(id)]?.poke(),
     });
   } else {
-    console.warn(`[recap-worker ${workerId}] chưa đặt RECAP_WORKER_BOT_TOKEN — cookies hết phiên chỉ ghi log; chép file cookies mới vào ~/.config/ thì recap tự chạy tiếp.`);
+    console.warn(`[recap-worker ${workerId}] chưa đặt RECAP_WORKER_BOT_TOKEN — cookies hết phiên chỉ ghi log; chép file cookies mới vào thư mục cookies của worker thì recap tự chạy tiếp.`);
   }
   const stopCookieBot = () => cookieBot?.stop();
   workers = Array.from(
@@ -82,7 +98,8 @@ async function main(): Promise<void> {
       new RecapWorker({
         baseUrl,
         token,
-        workerId: i === 0 ? workerId : `${workerId}-${i + 1}`,
+        workerId: laneIds[i],
+        cookieFiles: laneCookies[i].files,
         workDir,
         dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined,
         version,

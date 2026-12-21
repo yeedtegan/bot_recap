@@ -7,6 +7,12 @@
 # (+ yt-dlp-ejs giải mã YouTube bằng Node) vào ~/.local/bin, Node.js (nếu chưa có), thư viện của bot (npm ci) và sharp trong
 # từng skill (skills/<skill>/node_modules). Skill chạy thẳng từ repo; nếu ~/.claude/skills/<skill> chưa có thì tạo symlink tới
 # repo (cho lệnh tay deploy/run-recap.sh). Cuối cùng kiểm claude CLI, edge-tts, TTS Ngọc Huyền.
+#
+# PO Token YouTube (bgutil-ytdlp-pot-provider, https://github.com/Brainicism/bgutil-ytdlp-pot-provider): IP datacenter bị
+# YouTube bắt "Sign in to confirm you're not a bot" sau vài video → cài plugin yt-dlp + server sinh PO Token (Node ≥ 22) tại
+# ~/bgutil-ytdlp-pot-provider, chạy nền bằng pm2 tên "bgutil-pot" (127.0.0.1:4416 — plugin tự gọi). Không có pm2 thì plugin
+# tự chạy chế độ script (chậm hơn) từ cùng thư mục. Phiên bản plugin và server phải trùng: BGUTIL_VERSION (mặc định bên dưới).
+# PO Token không bỏ được chặn theo IP hoàn toàn — vẫn nên có ~/.config/yt-cookies.txt còn hạn.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +25,7 @@ if [ "$(uname)" = Linux ] && command -v apt-get >/dev/null 2>&1; then
 	export DEBIAN_FRONTEND=noninteractive
 	$SUDO apt-get update -y
 	$SUDO apt-get install -y --no-install-recommends \
-		ffmpeg bc curl ca-certificates python3 python3-venv pipx rsync \
+		ffmpeg bc curl git ca-certificates python3 python3-venv pipx rsync \
 		tesseract-ocr tesseract-ocr-vie tesseract-ocr-chi-sim tesseract-ocr-chi-tra tesseract-ocr-eng \
 		fonts-liberation fontconfig
 	fc-cache -f >/dev/null 2>&1 || true
@@ -49,6 +55,40 @@ if ! command -v node >/dev/null 2>&1; then
 	fi
 fi
 node --version
+
+echo "==> PO Token YouTube (bgutil-ytdlp-pot-provider)"
+BGUTIL_VERSION="${BGUTIL_VERSION:-2.0.2}"
+BGUTIL_DIR="$HOME/bgutil-ytdlp-pot-provider"
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "$NODE_MAJOR" -lt 22 ]; then
+	echo "[WARN] Node $(node --version) < 22 — server PO Token cần Node ≥ 22, bỏ qua (YouTube trên VPS dễ bị bắt đăng nhập)."
+elif ! command -v git >/dev/null 2>&1; then
+	echo "[WARN] Chưa có git — bỏ qua PO Token."
+else
+	# Server đúng phiên bản (clone lại khi đổi BGUTIL_VERSION)
+	if [ "$(git -C "$BGUTIL_DIR" describe --tags 2>/dev/null || true)" != "$BGUTIL_VERSION" ]; then
+		rm -rf "$BGUTIL_DIR"
+		git clone -q --single-branch --branch "$BGUTIL_VERSION" https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git "$BGUTIL_DIR"
+	fi
+	(cd "$BGUTIL_DIR/server" && npm ci --no-audit --no-fund >/dev/null && npx tsc)
+	# Plugin yt-dlp cùng phiên bản
+	pipx inject --force yt-dlp "bgutil-ytdlp-pot-provider==$BGUTIL_VERSION" >/dev/null 2>&1 \
+		|| echo "[WARN] Không cài được plugin bgutil-ytdlp-pot-provider==$BGUTIL_VERSION vào yt-dlp (pipx)."
+	# Chạy nền (chỉ nghe 127.0.0.1 — mặc định của server)
+	if command -v pm2 >/dev/null 2>&1; then
+		pm2 delete bgutil-pot >/dev/null 2>&1 || true
+		pm2 start "$BGUTIL_DIR/server/build/main.js" --name bgutil-pot --cwd "$BGUTIL_DIR/server" >/dev/null
+		pm2 save >/dev/null 2>&1 || true
+		sleep 3
+		if curl -s -m 5 http://127.0.0.1:4416/ping >/dev/null; then
+			echo "PO Token server: OK (pm2 bgutil-pot, 127.0.0.1:4416)"
+		else
+			echo "[WARN] PO Token server chưa trả lời ở 127.0.0.1:4416 — xem: pm2 logs bgutil-pot"
+		fi
+	else
+		echo "    (chưa có pm2 — plugin dùng chế độ script từ $BGUTIL_DIR; muốn chạy server: cd $BGUTIL_DIR/server && node build/main.js)"
+	fi
+fi
 
 echo "==> Thư viện bot"
 (cd "$ROOT" && { npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund; })

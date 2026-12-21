@@ -97,7 +97,10 @@ export interface RecapRunResult {
  * gọi Claude. Không ra video → RecapNoOutputError. Lỗi Claude CLI (hết lượt mọi tài khoản…) ném nguyên lỗi của claudeCli.
  * `turnPrefix`: đổi khi chạy lại cùng thư mục (vd sau khi thay cookies) để không dùng lại lượt Claude cũ.
  */
-export async function runRecap(req: RecapRequest, opts: { jobId: string; workDir: string; turnPrefix?: string; timeoutMs?: number }): Promise<RecapRunResult> {
+export async function runRecap(
+  req: RecapRequest,
+  opts: { jobId: string; workDir: string; turnPrefix?: string; timeoutMs?: number; env?: Record<string, string> },
+): Promise<RecapRunResult> {
   const out = path.join(opts.workDir, RECAP_OUTPUT_NAME);
   await fs.promises.mkdir(opts.workDir, { recursive: true });
   const hasVideo = () => fs.existsSync(out) && fs.statSync(out).size > 0;
@@ -122,6 +125,7 @@ export async function runRecap(req: RecapRequest, opts: { jobId: string; workDir
       account,
       timeoutMs: opts.timeoutMs ?? RECAP_TIMEOUT_MS,
       tools: RECAP_TOOLS,
+      env: opts.env,
     });
   });
   const answer = res.text.trim();

@@ -26,8 +26,8 @@ yt-dlp; npm: sharp). `subs.sh` tự đổi sang tesseract (OCR kém macOS Vision
 bash "$SK/scripts/download.sh" "<link>" [thư mục=~/Downloads]   # in INFO tên | trang | độ dài; dòng cuối = đường dẫn reel-<id>.mp4
 ```
 
-Facebook, YouTube (cả Shorts), TikTok… Link có `&list=` chỉ tải đúng video đó. Video riêng tư / YouTube chặn IP VPS:
-cần file cookie (`YTDLP_COOKIES`, `~/.config/yt-cookies.txt`, `~/.config/fb-cookies.txt` — xem đầu `download.sh`);
+Facebook, YouTube (cả Shorts), TikTok… Link có `&list=` chỉ tải đúng video đó. Script tải KHÔNG cookie trước; bị chặn
+(video riêng tư / YouTube chặn IP VPS) mới tự tải lại bằng file cookie (`YTDLP_COOKIES`, `~/.config/yt-cookies.txt`, `~/.config/fb-cookies.txt` — xem đầu `download.sh`);
 trên Mac có thể `YTDLP_BROWSER=chrome` (hỏi người dùng trước).
 
 ## 2. Lấy lời thoại (phụ đề in trên hình)
