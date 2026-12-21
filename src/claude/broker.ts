@@ -1,15 +1,18 @@
 /**
- * Mượn tài khoản Claude từ KHO CHUNG của bot cũ (generate_video — bot điều phối, endpoint /dist/claude/*), như các bot khác:
+ * Mượn tài khoản Claude từ một KHO (endpoint /dist/claude/*): kho RIÊNG của bot điều phối recap (src/claude/brokerServer.ts —
+ * recap-worker mặc định dùng kho này) hoặc kho chung của bot cũ generate_video. Cùng giao thức:
  *   POST /dist/claude/lease     {botId, lane, jobId}     → 200 {leaseId, label, token, ttlMs, accounts} | 503 mọi tài khoản hết lượt
  *   POST /dist/claude/renew     {leaseId}                → 200 | 404
  *   POST /dist/claude/release   {leaseId}
  *   POST /dist/claude/exhausted {leaseId, reason, auth}  — báo tài khoản hết lượt / mất đăng nhập (mọi bot cùng bỏ qua)
  *   GET  /dist/claude/status
- * Bật bằng CLAUDE_BROKER_URL (= DIST_COORDINATOR_URL bên bot cũ) + CLAUDE_BROKER_TOKEN (= DIST_TOKEN bên bot cũ).
+ * Bật bằng CLAUDE_BROKER_URL + CLAUDE_BROKER_TOKEN (URL + DIST_TOKEN của bot điều phối có kho).
+ * Chính bot điều phối recap: dùng kho trong process (setLocalClaudeBroker), không qua HTTP.
  * URL phải HTTPS, hoặc HTTP trong mạng riêng / Tailscale (token Claude đi trong phản hồi).
  */
 import os from "node:os";
 import path from "node:path";
+import { BrokerExhaustedError, type ClaudeTokenBroker } from "./brokerServer";
 
 export interface BrokerConfig {
   url: string;
@@ -117,4 +120,57 @@ export async function brokerStatus(cfg: BrokerConfig): Promise<unknown> {
   const { status, json } = await call(cfg, "GET", "status");
   if (status !== 200) throw new BrokerUnavailableError(`kho tài khoản trả HTTP ${status}: ${String(json.error ?? "")}`);
   return json;
+}
+
+/** Cách mượn / trả tài khoản (qua HTTP hoặc kho trong process) — cli.ts chỉ dùng giao diện này. */
+export interface BrokerClient {
+  botId: string;
+  lease: (jobId: string) => Promise<LeaseGrant>;
+  renew: (leaseId: string) => Promise<boolean>;
+  release: (leaseId: string) => Promise<void>;
+  exhausted: (leaseId: string, reason: string, auth: boolean) => Promise<void>;
+}
+
+export function remoteBrokerClient(cfg: BrokerConfig): BrokerClient {
+  return {
+    botId: cfg.botId,
+    lease: (jobId) => brokerLease(cfg, jobId),
+    renew: (id) => brokerRenew(cfg, id),
+    release: (id) => brokerRelease(cfg, id),
+    exhausted: (id, reason, auth) => brokerExhausted(cfg, id, reason, auth),
+  };
+}
+
+let localBroker: ClaudeTokenBroker | null = null;
+/** Bot điều phối đăng ký kho riêng của nó → các lượt Claude của chính bot mượn trực tiếp. */
+export function setLocalClaudeBroker(broker: ClaudeTokenBroker | null): void {
+  localBroker = broker;
+}
+export function getLocalClaudeBroker(): ClaudeTokenBroker | null {
+  return localBroker;
+}
+
+/** Kho trong process (null = chưa có, hoặc kho chưa có token → dùng CLAUDE_BROKER_URL / tài khoản trên máy). */
+export function localBrokerClient(): BrokerClient | null {
+  const b = localBroker;
+  if (!b || b.accountCount() === 0) return null;
+  const botId = `${os.hostname()}-bot_recap`;
+  return {
+    botId,
+    lease: async (jobId) => {
+      try {
+        return await b.lease(botId, "main", jobId.slice(0, 160));
+      } catch (err) {
+        if (err instanceof BrokerExhaustedError) throw new BrokerNoAccountError(err.message);
+        throw err;
+      }
+    },
+    renew: async (id) => b.renew(id),
+    release: async (id) => {
+      b.release(id);
+    },
+    exhausted: async (id, reason, auth) => {
+      await b.exhausted(id, reason, auth);
+    },
+  };
 }

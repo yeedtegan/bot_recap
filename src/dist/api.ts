@@ -9,6 +9,7 @@
  *   POST /dist/complete   {workerId, taskId}                               → {result}
  *   POST /dist/fail       {workerId, taskId, leaseToken, kind, error}
  *   GET  /dist/workers    → danh sách worker;  GET /dist/progress/<group> → tiến độ nhóm
+ *   /dist/claude/{lease,renew,release,exhausted,status} → kho tài khoản Claude riêng (src/claude/brokerServer.ts)
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -17,6 +18,7 @@ import { once } from "node:events";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DistTask, FailKind, TaskStore } from "./taskStore";
 import { WorkerRegistry, type WorkerInfo } from "./workers";
+import { BrokerApiError, handleClaudeBrokerRoute, type ClaudeTokenBroker } from "../claude/brokerServer";
 
 export interface ResultMeta {
   workerId: string;
@@ -44,6 +46,8 @@ export interface CoordinatorApiOptions {
   workers?: WorkerRegistry;
   /** Mặc định 1 GB. */
   maxUploadBytes?: number;
+  /** Kho tài khoản Claude riêng — không có → /dist/claude/* trả 404 (worker dùng tài khoản trên máy nó). */
+  claudeBroker?: ClaudeTokenBroker;
 }
 
 const FAIL_KINDS: FailKind[] = ["transient", "stuck", "bad_output", "account_limit", "content_violation"];
@@ -238,6 +242,17 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
         await hooks.onFail?.(task, kind, error);
       }
       return send(res, 200, { accepted });
+    }
+
+    if (parts[0] === "claude" && parts.length === 2) {
+      if (!opts.claudeBroker) throw new HttpError(404, "Bot điều phối chưa bật kho tài khoản Claude");
+      try {
+        const out = await handleClaudeBrokerRoute(opts.claudeBroker, req.method ?? "", parts[1], () => readJson(req));
+        return send(res, out.status, out.body);
+      } catch (err) {
+        if (err instanceof BrokerApiError) throw new HttpError(err.status, err.message);
+        throw err;
+      }
     }
 
     if (route === "GET workers") return send(res, 200, { workers: workers.list() });

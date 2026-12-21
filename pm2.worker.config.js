@@ -19,9 +19,8 @@ const WORKER_ENV = {
   DIST_COORDINATOR_URL: process.env.DIST_COORDINATOR_URL || "",
   // Giống DIST_TOKEN của bot điều phối (≥ 16 ký tự)
   DIST_TOKEN: process.env.DIST_TOKEN || "",
-  // Kho tài khoản Claude chung (bot cũ generate_video, vd http://<ip-tailscale-bot-cu>:8790) — trống thì dùng tài khoản `claude` đăng nhập sẵn trên máy
-  CLAUDE_BROKER_URL: process.env.CLAUDE_BROKER_URL || "",
-  CLAUDE_BROKER_TOKEN: process.env.CLAUDE_BROKER_TOKEN || "",
+  // Tài khoản Claude: worker LUÔN mượn từ kho của bot điều phối recap (DIST_COORDINATOR_URL + DIST_TOKEN) — không cần cấu hình.
+  // Kho trống / không với tới → dùng CLAUDE_CLI_OAUTH_TOKENS hoặc tài khoản `claude` đăng nhập sẵn trên máy này.
   // Tên worker (mặc định <hostname>-recap); nhiều luồng thêm đuôi -2, -3...
   RECAP_WORKER_ID: process.env.RECAP_WORKER_ID || "",
   // Thư mục làm việc — mỗi việc 1 thư mục con, xoá khi xong

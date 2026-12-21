@@ -13,8 +13,8 @@ import { ensureUserBinOnPath } from "../src/config";
  * Nhận việc recap phim (danh sách trong Google Sheet của bot điều phối — RECAP_SHEET_URL), chạy skill recap bằng Claude Code CLI
  * trên máy này rồi nộp video; bot điều phối gửi link vào nhóm.
  *
- * Máy cần: claude CLI (npm i -g @anthropic-ai/claude-code), mượn tài khoản từ kho chung của bot cũ (CLAUDE_BROKER_URL +
- * CLAUDE_BROKER_TOKEN) hoặc đăng nhập sẵn trên máy; môi trường skill (bash deploy/setup-vps.sh — yt-dlp, ffmpeg, tesseract,
+ * Máy cần: claude CLI (npm i -g @anthropic-ai/claude-code), mượn tài khoản từ kho của bot điều phối recap (mặc định) hoặc
+ * đăng nhập sẵn trên máy; môi trường skill (bash deploy/setup-vps.sh — yt-dlp, ffmpeg, tesseract,
  * edge-tts, sharp); mạng tới máy TTS Ngọc Huyền.
  *
  * Env:
@@ -25,7 +25,7 @@ import { ensureUserBinOnPath } from "../src/config";
  *   RECAP_WORKER_DIR       thư mục làm việc (mặc định ./storage/recap-worker) — mỗi việc 1 thư mục con, xoá khi xong
  *   RECAP_WORKER_LANES     số phim recap cùng lúc (mặc định 1; mỗi luồng 1 lượt Claude + tải/dựng video riêng)
  *   RECAP_VI_SKILL_DIR     thư mục skill recap-phim (mặc định skills/recap-phim trong repo)
- *   CLAUDE_BROKER_URL, CLAUDE_BROKER_TOKEN   kho tài khoản Claude chung (bot cũ) — như bot recap
+ *   (tài khoản Claude: luôn mượn từ kho của bot điều phối recap — CLAUDE_BROKER_URL / CLAUDE_BROKER_TOKEN bị bỏ qua)
  *   RECAP_WORKER_BOT_TOKEN  bot Telegram RIÊNG của máy này để admin gửi file cookies FB/YouTube (tuỳ chọn; src/cookies/workerCookieBot.ts)
  *                           cookies hết phiên → recap giữ việc, báo admin qua bot này, có file mới thì chạy tiếp
  *   RECAP_WORKER_BOT_CHAT_ID nhóm nhận lệnh + báo hạn cookies (tuỳ chọn; trống = chat riêng với admin)
@@ -42,6 +42,12 @@ async function main(): Promise<void> {
   if (url.protocol !== "https:" && !(url.protocol === "http:" && isPrivateHost(url.hostname))) {
     throw new Error("DIST_COORDINATOR_URL phải dùng HTTPS, hoặc HTTP trong mạng riêng/Tailscale.");
   }
+  // Tài khoản Claude LUÔN do bot điều phối recap chia (kho riêng, cùng URL + DIST_TOKEN) — không mượn kho của bot cũ.
+  // Kho trống / không với tới → tài khoản trên máy này (CLAUDE_CLI_OAUTH_TOKENS / đăng nhập sẵn).
+  const oldBroker = process.env.CLAUDE_BROKER_URL?.trim().replace(/\/+$/, "");
+  if (oldBroker && oldBroker !== baseUrl) console.warn(`[recap-worker] bỏ qua CLAUDE_BROKER_URL=${oldBroker} — tài khoản Claude do bot điều phối recap (${baseUrl}) chia.`);
+  process.env.CLAUDE_BROKER_URL = baseUrl;
+  process.env.CLAUDE_BROKER_TOKEN = token;
   const workerId = (process.env.RECAP_WORKER_ID || `${os.hostname()}-recap`).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 50);
   const lanes = Math.max(1, Math.min(8, Number(process.env.RECAP_WORKER_LANES ?? 1) || 1));
   let version: string | undefined;

@@ -16,17 +16,18 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
 
 ## Tài khoản Claude
 
-Bot mượn tài khoản từ **kho chung của bot cũ** (`generate_video`, bot điều phối, endpoint `/dist/claude/*`) giống các bot khác. Cần đặt:
-- `CLAUDE_BROKER_URL`: bằng `DIST_COORDINATOR_URL` bên bot cũ.
-- `CLAUDE_BROKER_TOKEN`: bằng `DIST_TOKEN` bên bot cũ.
+Bot điều phối recap **tự chia tài khoản Claude** cho các recap-worker, không dùng kho của bot cũ:
+- Khai token trong `.env` của máy bot: `CLAUDE_CLI_OAUTH_TOKENS=tok1,tok2,...` (mỗi tài khoản 1 token, tạo bằng `claude setup-token`). Sửa `.env` là có hiệu lực, không cần khởi động lại.
+- Worker tự mượn qua API của bot (`/dist/claude/*`, cùng `DIST_COORDINATOR_URL` + `DIST_TOKEN`), không cần cấu hình gì thêm. Mỗi lượt recap mượn 1 tài khoản, ưu tiên tài khoản đang rảnh và còn nhiều lượt nhất. Tài khoản hết lượt thì mọi worker cùng bỏ qua tới giờ đặt lại.
+- Chính bot (nút recap) cũng mượn từ kho này. Nút 📋 hiện từng tài khoản: đã dùng bao nhiêu %, đang cho máy nào mượn.
 
-Nếu kho không với tới được, bot dùng `CLAUDE_CLI_OAUTH_TOKENS`. Không có token thì dùng tài khoản `claude` đăng nhập sẵn trên máy.
+Kho chưa có token hoặc worker không với tới bot thì máy đó dùng `CLAUDE_CLI_OAUTH_TOKENS` của chính nó, không có nữa thì dùng tài khoản `claude` đăng nhập sẵn.
 
 ## Cài đặt
 
 ```bash
 npm install
-cp .env.example .env            # điền BOT_TOKEN (bot RIÊNG), GROUP_CHAT_ID, ADMINS, PUBLIC_BASE_URL, CLAUDE_BROKER_*
+cp .env.example .env            # điền BOT_TOKEN (bot RIÊNG), GROUP_CHAT_ID, ADMINS, PUBLIC_BASE_URL, DIST_TOKEN, CLAUDE_CLI_OAUTH_TOKENS
 bash deploy/setup-vps.sh        # ffmpeg, tesseract, yt-dlp, edge-tts, sharp cho skill… (Ubuntu/Debian)
 npm run dev                     # chạy bot (tsx watch)
 npm run build && npm start      # bản build
@@ -34,7 +35,7 @@ npm run build && npm start      # bản build
 
 Lên VPS từ máy này: `bash deploy/deploy.sh root@<ip> [--yt-cookies f] [--fb-cookies f]`. Lệnh này rsync repo và chạy `setup-vps.sh`.
 
-**Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap) và `CLAUDE_BROKER_*`. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.worker.config.js` (env của worker nằm trong file này). Bot điều phối: `pm2 start pm2.bot.config.js` (đọc `.env`).
+**Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap); tài khoản Claude tự mượn từ bot. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.worker.config.js` (env của worker nằm trong file này). Bot điều phối: `pm2 start pm2.bot.config.js` (đọc `.env`).
 
 Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.config/yt-cookies.txt` trên máy đó). Đặt `RECAP_WORKER_BOT_TOKEN` (mỗi máy 1 bot riêng tạo bằng @BotFather) và `ADMINS` thì worker chạy thêm một bot Telegram có nút **🍪 Cookies `<workerId>`** để admin gửi file cookies cho máy đó. Cookies hết phiên thì worker giữ việc, báo admin qua bot này rồi đợi; nhận file mới thì chạy lại recap. Worker bị dừng khi đang đợi thì trả việc về hàng đợi cho máy khác.
 
@@ -45,7 +46,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 | `src/index.ts`, `src/bot.ts` | khởi động, nút và hội thoại Telegram |
 | `src/recap/` | `runRecap.ts` (1 lần recap), `recapQueue.ts` (hàng đợi nút recap), `sheet.ts` (đọc Google Sheet) |
 | `src/dist/` | bot điều phối recap: `api.ts` (HTTP cho worker), `taskStore.ts`, `recapCoordinator.ts` (sheet → việc → link vào nhóm), `recapWorker.ts` |
-| `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (kho chung của bot cũ) |
+| `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
 | `skills/` | skill `recap-phim`, `recap-reel-en` (SKILL.md, references, scripts, nhạc) |

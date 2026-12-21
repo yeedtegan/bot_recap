@@ -2,9 +2,14 @@
  * Bot điều phối recap: mở API cho recap-worker (DIST_HOST:DIST_PORT, DIST_TOKEN) + đọc Google Sheet giao việc (RECAP_SHEET_URL).
  * Hàng đợi việc lưu storage/dist/tasks.json — bot khởi động lại thì việc đang chờ / đang làm giữ nguyên (worker đang recap dở
  * heartbeat lại là nộp kết quả tiếp được).
+ * Kho tài khoản Claude RIÊNG (/dist/claude/* — src/claude/brokerServer.ts): token = CLAUDE_CLI_OAUTH_TOKENS trong .env máy này
+ * (đọc lại khi file đổi); recap-worker mượn tài khoản ở đây, chính bot cũng mượn (setLocalClaudeBroker). Chưa có token → kho trả
+ * 404, worker / bot dùng CLAUDE_BROKER_URL (nếu đặt) hoặc tài khoản trên máy.
  */
 import path from "node:path";
 import { config } from "../config";
+import { setLocalClaudeBroker } from "../claude/broker";
+import { ClaudeTokenBroker, liveClaudeTokens } from "../claude/brokerServer";
 import { startCoordinatorServer } from "./api";
 import { RecapSheetDispatcher, recapSheetOptionsFromEnv } from "./recapCoordinator";
 import { TaskStore } from "./taskStore";
@@ -14,6 +19,7 @@ export interface CoordinatorState {
   store: TaskStore;
   workers: WorkerRegistry;
   recap: RecapSheetDispatcher | null;
+  claudeBroker: ClaudeTokenBroker;
   port: number;
   close: () => Promise<void>;
 }
@@ -35,8 +41,19 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
       throw new Error("bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL)");
     },
   };
-  const server = await startCoordinatorServer({ store, hooks, token: config.distToken, uploadDir: path.resolve("./storage/dist/upload"), host: config.distHost, port: config.distPort });
+  const claudeBroker = new ClaudeTokenBroker({
+    tokens: () => liveClaudeTokens(),
+    leaseTtlMs: Number(process.env.CLAUDE_BROKER_LEASE_TTL_MS ?? 180_000) || 180_000,
+  });
+  setLocalClaudeBroker(claudeBroker);
+  const server = await startCoordinatorServer({ store, hooks, claudeBroker, token: config.distToken, uploadDir: path.resolve("./storage/dist/upload"), host: config.distHost, port: config.distPort });
   console.log(`[dist] API cho recap-worker: http://${config.distHost}:${server.port}`);
+  const accounts = claudeBroker.accountCount();
+  console.log(
+    accounts
+      ? `[dist] kho tài khoản Claude riêng: ${accounts} tài khoản (CLAUDE_CLI_OAUTH_TOKENS) — worker mượn qua /dist/claude/*.`
+      : "[dist] kho tài khoản Claude riêng: chưa có token (CLAUDE_CLI_OAUTH_TOKENS trong .env) — worker dùng tài khoản trên máy nó.",
+  );
   if (recap) {
     recap.start();
     console.log(`[dist] recap theo Google Sheet: bật (${opts!.tab ?? "film recap"}, lô ${opts!.batch ?? 10}, hết link mới đọc lại sau ${Math.round((opts!.idleMs ?? 600_000) / 60_000)} phút).`);
@@ -47,9 +64,11 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
     store,
     workers: server.workers,
     recap,
+    claudeBroker,
     port: server.port,
     close: async () => {
       recap?.stop();
+      setLocalClaudeBroker(null);
       await server.close();
       await store.flush();
     },

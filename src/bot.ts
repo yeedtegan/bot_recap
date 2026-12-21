@@ -8,7 +8,7 @@ import { Markup, Telegraf, type Context } from "telegraf";
 import { isAdmin, isAllowedGroup } from "./config";
 import { COOKIE_SITES, SITE_LABEL, cookieStatus, describeExpiry, saveUploadedCookies } from "./cookies/siteCookies";
 import { enqueueRecap, recapQueueSnapshot, recapWaitingCookies, resumeRecapAfterCookies, type RecapLang } from "./recap/recapQueue";
-import { brokerConfig, brokerStatus } from "./claude/broker";
+import { brokerConfig, brokerStatus, getLocalClaudeBroker } from "./claude/broker";
 import type { CoordinatorState } from "./dist/coordinator";
 
 export const RECAP_VI_BUTTON = "🎬 Recap phim (vi)";
@@ -72,19 +72,35 @@ export async function statusText(dist: CoordinatorState | null): Promise<string>
       lines.push(`  • ${w.workerId}: ${w.health}, ${w.state ?? "?"}${task}${w.providers?.claude && w.providers.claude !== "ok" ? ` (claude: ${w.providers.claude})` : ""}`);
     }
   }
+  const local = getLocalClaudeBroker();
   const broker = brokerConfig();
-  if (broker) {
+  if (local) {
+    const accs = local.status().accounts.filter((a) => !a.removed);
+    const free = accs.filter((a) => !a.exhaustedUntil).length;
+    const busy = accs.reduce((n, a) => n + a.leases.length, 0);
+    lines.push(
+      "",
+      accs.length
+        ? `🔑 Kho tài khoản Claude (bot điều phối chia cho worker): ${accs.length} tài khoản, ${free} còn lượt, ${busy} lượt đang mượn`
+        : "🔑 Kho tài khoản Claude: CHƯA có token — thêm CLAUDE_CLI_OAUTH_TOKENS vào .env máy bot (worker đang dùng tài khoản trên máy nó)",
+    );
+    for (const a of accs) {
+      const used = a.usedPct === null ? "" : ` đã dùng ${a.usedPct}%`;
+      const state = a.exhaustedUntil ? ` ⛔ tới ${a.exhaustedUntil.slice(11, 16)} UTC` : "";
+      lines.push(`  • ${a.label}${used}${state}${a.leases.length ? ` — ${a.leases.map((l) => l.bot).join(", ")}` : ""}`);
+    }
+  } else if (broker) {
     try {
       const st = (await brokerStatus(broker)) as { accounts?: { removed?: boolean; exhaustedUntil?: string | null; leases?: unknown[] }[] };
       const accs = (st.accounts ?? []).filter((a) => !a.removed);
       const free = accs.filter((a) => !a.exhaustedUntil).length;
       const busy = accs.reduce((n, a) => n + (a.leases?.length ?? 0), 0);
-      lines.push("", `🔑 Kho tài khoản Claude (bot cũ): ${accs.length} tài khoản, ${free} còn lượt, ${busy} lượt đang mượn`);
+      lines.push("", `🔑 Kho tài khoản Claude (${broker.url}): ${accs.length} tài khoản, ${free} còn lượt, ${busy} lượt đang mượn`);
     } catch (err) {
       lines.push("", `🔑 Kho tài khoản Claude: không kết nối được (${err instanceof Error ? err.message : err})`);
     }
   } else {
-    lines.push("", "🔑 Claude: tài khoản trên máy (chưa đặt CLAUDE_BROKER_URL)");
+    lines.push("", "🔑 Claude: tài khoản trên máy — kho riêng chưa có token (CLAUDE_CLI_OAUTH_TOKENS trong .env), chưa đặt CLAUDE_BROKER_URL");
   }
   return lines.join("\n").slice(0, 4000);
 }

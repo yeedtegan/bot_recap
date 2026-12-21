@@ -4,8 +4,9 @@
  * - runClaude: 1 lượt chạy TÁCH khỏi bot (detached, vào/ra qua file trong <cwd>/.turns/) → restart bot không giết lượt đang chạy;
  *   chạy lại cùng turnId: lượt đã xong → đọc lại kết quả; còn chạy → đợi tiếp; chết dở → chạy lại.
  * - withClaudeCliAccount: chọn tài khoản cho 1 lần gọi —
- *     1. kho chung của bot cũ (CLAUDE_BROKER_URL — claude/broker.ts): mượn, báo "còn dùng" định kỳ, xong thì trả; hết lượt / mất
- *        đăng nhập → báo kho, mượn tài khoản khác, làm lại từ đầu;
+ *     1. kho tài khoản của bot điều phối recap (claude/broker.ts): chính bot điều phối dùng kho trong process
+ *        (claude/brokerServer.ts); worker mượn qua HTTP (CLAUDE_BROKER_URL — scripts/recap-worker.ts đặt = DIST_COORDINATOR_URL):
+ *        mượn, báo "còn dùng" định kỳ, xong thì trả; hết lượt / mất đăng nhập → báo kho, mượn tài khoản khác, làm lại từ đầu;
  *     2. kho không với tới được → token trong .env (CLAUDE_CLI_OAUTH_TOKENS="tok1,tok2"), lần lượt từng token;
  *     3. không có token → tài khoản `claude` đăng nhập sẵn trên máy.
  * ANTHROPIC_API_KEY bị gỡ khỏi môi trường tiến trình con để luôn dùng gói claude.ai.
@@ -15,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config";
 import { findCliBin } from "./cliBin";
-import { BrokerNoAccountError, BrokerUnavailableError, brokerConfig, brokerExhausted, brokerLease, brokerRelease, brokerRenew, type BrokerConfig } from "./broker";
+import { BrokerNoAccountError, BrokerUnavailableError, brokerConfig, getLocalClaudeBroker, localBrokerClient, remoteBrokerClient, type BrokerClient } from "./broker";
 
 export class ClaudeCliError extends Error {}
 /** Hết lượt dùng (5 giờ / tuần…) — hoặc mọi tài khoản trong kho đều hết. */
@@ -260,11 +261,14 @@ const localExhaustedUntil = new Map<string, number>();
 const LOCAL_COOLDOWN_MS = 60 * 60_000;
 
 /**
- * Chạy `run` với 1 tài khoản Claude (kho chung → token .env → đăng nhập sẵn). `run` ném ClaudeCliLimitError (hết lượt /
+ * Chạy `run` với 1 tài khoản Claude (kho → token .env → đăng nhập sẵn). `run` ném ClaudeCliLimitError (hết lượt /
  * mất đăng nhập) → đổi tài khoản, gọi lại `run` từ đầu. Hết tài khoản → ClaudeCliLimitError.
  */
 export async function withClaudeCliAccount<T>(jobId: string, run: (account: CliAccount | undefined) => Promise<T>): Promise<T> {
-  const broker = brokerConfig();
+  // Bot điều phối recap: chỉ kho riêng trong process (không mượn kho bot cũ). Worker: kho qua HTTP (CLAUDE_BROKER_URL = bot điều
+  // phối recap). Rồi token .env → đăng nhập sẵn.
+  const cfg = brokerConfig();
+  const broker = getLocalClaudeBroker() ? localBrokerClient() : cfg ? remoteBrokerClient(cfg) : null;
   if (broker) {
     try {
       return await runViaBroker(broker, jobId, run);
@@ -290,12 +294,12 @@ export async function withClaudeCliAccount<T>(jobId: string, run: (account: CliA
   throw lastErr instanceof ClaudeCliLimitError ? lastErr : new ClaudeCliLimitError("Mọi tài khoản Claude trong CLAUDE_CLI_OAUTH_TOKENS đều đang hết lượt.");
 }
 
-async function runViaBroker<T>(broker: BrokerConfig, jobId: string, run: (account: CliAccount) => Promise<T>): Promise<T> {
+async function runViaBroker<T>(broker: BrokerClient, jobId: string, run: (account: CliAccount) => Promise<T>): Promise<T> {
   let maxAttempts = 2;
   for (let attempt = 1; ; attempt++) {
     let lease;
     try {
-      lease = await brokerLease(broker, jobId);
+      lease = await broker.lease(jobId);
     } catch (err) {
       if (err instanceof BrokerNoAccountError) throw new ClaudeCliLimitError(err.message);
       // Kho rớt sau khi đã thử ≥ 1 tài khoản → báo như hết lượt, không quay về token cục bộ giữa chừng.
@@ -303,22 +307,23 @@ async function runViaBroker<T>(broker: BrokerConfig, jobId: string, run: (accoun
       throw err;
     }
     maxAttempts = Math.max(2, lease.accounts * 2);
-    console.log(`[claude-cli] ${jobId}: kho chung (${broker.botId}) cho mượn ${lease.label}.`);
+    console.log(`[claude-cli] ${jobId}: kho tài khoản (${broker.botId}) cho mượn ${lease.label}.`);
     const heartbeat = setInterval(() => {
-      brokerRenew(broker, lease.leaseId)
+      broker
+        .renew(lease.leaseId)
         .then((ok) => !ok && console.warn(`[claude-cli] ${jobId}: kho báo lease ${lease.label} đã hết hạn — vẫn chạy nốt lượt này.`))
         .catch(() => {});
     }, Math.max(10_000, Math.floor(lease.ttlMs / 3)));
     heartbeat.unref();
     try {
-      return await run({ token: lease.token, label: `${lease.label} (kho chung)` });
+      return await run({ token: lease.token, label: `${lease.label} (kho)` });
     } catch (err) {
       if (!(err instanceof ClaudeCliLimitError) || attempt >= maxAttempts) throw err;
-      await brokerExhausted(broker, lease.leaseId, err.message, err instanceof ClaudeCliAuthError).catch(() => {});
+      await broker.exhausted(lease.leaseId, err.message, err instanceof ClaudeCliAuthError).catch(() => {});
       console.warn(`[claude-cli] ${jobId}: ${err.message} — đã báo kho, mượn tài khoản khác, làm lại từ đầu.`);
     } finally {
       clearInterval(heartbeat);
-      await brokerRelease(broker, lease.leaseId).catch(() => {});
+      await broker.release(lease.leaseId).catch(() => {});
     }
   }
 }
