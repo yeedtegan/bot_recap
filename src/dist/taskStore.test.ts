@@ -324,3 +324,31 @@ test("recoverAfterRestart: việc của worker nội bộ (chết cùng process)
     await s.cleanup();
   }
 });
+
+test("worker xin việc khi vẫn giữ việc dở (khởi động lại) → giao lại chính việc đó, token mới, không giao việc mới", async () => {
+  const s = await open();
+  try {
+    await s.store.addTasks([task("a", { priority: [1] }), task("b", { priority: [2] })]);
+    const first = await s.store.lease("w1", ["comfyui"]);
+    assert.equal(first?.task.taskId, "a");
+    assert.equal(first?.resumed, undefined);
+    s.clock.t += 30_000;
+    const again = await s.store.lease("w1", ["comfyui"]);
+    assert.equal(again?.task.taskId, "a");
+    assert.equal(again?.resumed, true);
+    assert.notEqual(again?.leaseToken, first?.leaseToken);
+    assert.equal(again?.leaseUntil, s.clock.t + 60_000);
+    assert.equal(again?.task.attempts, 0, "làm tiếp không tính thêm lần thử");
+    // Worker khác vẫn nhận việc kế.
+    assert.equal((await s.store.lease("w2", ["comfyui"]))?.task.taskId, "b");
+    // Token cũ hết hiệu lực: báo lỗi bằng token cũ bị bỏ qua.
+    assert.equal(await s.store.fail("a", first!.leaseToken, "transient", "x"), false);
+    // Lease đã hết hạn (worker tắt quá lâu) → về hàng chờ như cũ, worker nào cũng nhận được.
+    s.clock.t += 61_000;
+    const later = await s.store.lease("w3", ["comfyui"]);
+    assert.equal(later?.task.taskId, "a");
+    assert.equal(later?.resumed, undefined);
+  } finally {
+    await s.cleanup();
+  }
+});

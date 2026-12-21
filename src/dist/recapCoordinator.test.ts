@@ -84,8 +84,8 @@ test("tick: xếp từng lô, chỉ đọc tiếp khi worker nhận hết; hết
   await s.store.lease("w2", ["claude"], [RECAP_KIND]);
   assert.equal(await s.disp.tick(), 2);
   assert.equal(s.reads(), 2);
-  await s.store.lease("w1", ["claude"], [RECAP_KIND]);
-  await s.store.lease("w2", ["claude"], [RECAP_KIND]);
+  await s.store.lease("w3", ["claude"], [RECAP_KIND]);
+  await s.store.lease("w4", ["claude"], [RECAP_KIND]);
   // Hết link mới: lần này đọc (lần trước có mới), không thấy gì → các lần sau chờ 10 phút.
   assert.equal(await s.disp.tick(), 0);
   assert.equal(s.reads(), 3);
@@ -254,6 +254,71 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
     assert.equal(t?.status, "pending");
     assert.equal(t?.attempts, 0);
     assert.equal(s.sent.length, 2, "trả việc về hàng đợi → không báo lỗi vào nhóm");
+  } finally {
+    await server.close();
+  }
+});
+
+test("recap-worker khởi động lại khi đang làm dở → nhận lại chính việc đó, làm tiếp trong thư mục cũ, không nhận việc mới", async () => {
+  const s = await setup([part(1, "Phim A", 1, 2), part(2, "Phim A", 2, 2)]);
+  const server = await startCoordinatorServer({
+    store: s.store, hooks: s.disp.hooks, token: TOKEN,
+    uploadDir: path.join(s.root, "upload"), port: 0, host: "127.0.0.1",
+  });
+  try {
+    await s.disp.tick();
+    const workDir = path.join(s.root, "w");
+    const seen: { taskId: string; hadDir: boolean; turnPrefix?: string }[] = [];
+    const logs: string[] = [];
+    let release: () => void = () => {};
+    // Lần 1: recap đang chạy thì worker bị dừng (pm2 restart).
+    const w1 = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "vps2-recap", workDir,
+      heartbeatMs: 60_000, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      cookies: { siteOf: () => null, expired: () => false, renewedSince: () => false, failureSite: () => null },
+      run: async (payload, o) => {
+        await fs.mkdir(o.workDir, { recursive: true });
+        await fs.writeFile(path.join(o.workDir, "script.json"), "dở dang");
+        seen.push({ taskId: payload.link, hadDir: false });
+        await new Promise<void>((r) => (release = r));
+        throw new Error("tiến trình bị giết");
+      },
+    });
+    const p1 = w1.runOnce();
+    while (!seen.length) await new Promise((r) => setTimeout(r, 5));
+    w1.stop("now");
+    release();
+    assert.equal(await p1, "cancelled");
+    const firstId = recapTaskId("yt:vid1");
+    assert.equal(s.store.get(firstId)?.status, "leased", "việc vẫn đứng tên worker");
+    const dir = path.join(workDir, "tasks", firstId);
+    assert.equal(await fs.readFile(path.join(dir, "script.json"), "utf-8"), "dở dang", "giữ thư mục làm việc");
+
+    // Lần 2: worker khởi động lại (cùng workerId) → nhận lại phần 1, không phải phần 2.
+    const w2 = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "vps2-recap", workDir,
+      heartbeatMs: 60_000, log: (m) => logs.push(m), checkReady: async () => "ok", videoTitle: async () => undefined,
+      cookies: { siteOf: () => null, expired: () => false, renewedSince: () => false, failureSite: () => null },
+      run: async (payload, o) => {
+        const hadDir = await fs.readFile(path.join(o.workDir, "script.json"), "utf-8").then(() => true, () => false);
+        seen.push({ taskId: payload.link, hadDir, turnPrefix: o.turnPrefix });
+        await fs.mkdir(o.workDir, { recursive: true });
+        const video = path.join(o.workDir, "recap.mp4");
+        await fs.writeFile(video, Buffer.alloc(200_000, 7));
+        return { video, answer: "xong", minutes: 1 };
+      },
+    });
+    await w2.sendHeartbeat();
+    assert.equal(await w2.runOnce(), "done");
+    assert.equal(seen[1].taskId, "https://www.youtube.com/watch?v=vid1");
+    assert.equal(seen[1].hadDir, true, "làm tiếp trong thư mục cũ");
+    assert.ok(logs.some((l) => l.includes("🔁 làm tiếp việc dở")));
+    assert.equal(s.store.get(firstId)?.status, "done");
+    assert.equal(s.store.get(firstId)?.attempts, 0);
+    await assert.rejects(fs.stat(dir), "xong thì dọn thư mục");
+    // Rồi mới tới phần 2.
+    assert.equal(await w2.runOnce(), "done");
+    assert.match(s.sent.join("\n"), /phần 1: .*\n.*phần 2: /);
   } finally {
     await server.close();
   }

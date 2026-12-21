@@ -4,7 +4,10 @@
  * recap-phim, yt-dlp, ffmpeg…) → nộp recap.mp4 cho bot điều phối (PUT /dist/result) → báo xong. Bot điều phối gửi link vào nhóm.
  *
  * - Mỗi instance làm 1 phim/lần; heartbeat mỗi heartbeatMs (giữ lease suốt lần recap dài 30–60 phút).
- * - Xong / lỗi đều xoá thư mục làm việc của việc (chỉ video recap đi về bot điều phối).
+ * - Thư mục làm việc CỐ ĐỊNH theo việc (<workDir>/tasks/<taskId>). Xong / lỗi → xoá (chỉ video recap đi về bot điều phối).
+ *   Worker bị dừng / khởi động lại giữa chừng → GIỮ thư mục: khởi động lại, bot điều phối giao lại chính việc đang dở
+ *   (`resumed`) → làm tiếp trong thư mục cũ (lượt Claude tách tiến trình còn chạy thì đợi tiếp, đã xong thì đọc kết quả,
+ *   đã có recap.mp4 thì nộp luôn) — không nhận việc mới khi còn việc dở.
  * - Mọi tài khoản Claude hết lượt → báo "account_limit" (bot điều phối trả việc về hàng đợi, không tính lần thử) + tạm dừng
  *   nhận việc limitPauseMs (mặc định 30 phút).
  * - Thiếu claude CLI / skill / yt-dlp / ffmpeg → không nhận việc (ghi trạng thái provider trong heartbeat).
@@ -15,7 +18,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Dispatcher } from "undici";
@@ -82,6 +85,8 @@ interface LeasedTask {
   kind: string;
   payload: unknown;
   leaseToken: string;
+  /** Việc máy này đang làm dở trước khi khởi động lại. */
+  resumed?: boolean;
 }
 
 class CancelledError extends Error {}
@@ -205,13 +210,19 @@ export class RecapWorker {
 
   private async process(task: LeasedTask): Promise<"done" | "failed" | "cancelled"> {
     this.current = { taskId: task.taskId, leaseToken: task.leaseToken, phase: "starting", progressAt: Date.now(), cancelled: false };
-    const taskDir = path.join(this.opts.workDir, "tasks", `${task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_")}-${randomUUID().slice(0, 8)}`);
+    const taskDir = path.join(this.opts.workDir, "tasks", task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_"));
+    /** Worker bị dừng giữa chừng → giữ thư mục để khởi động lại làm tiếp. */
+    let keepDir = false;
     const startedAt = Date.now();
     /** Log tiến trình 1 việc: "[taskId +m:ss] bước". */
     const step = (msg: string) => this.log(`[${task.taskId} +${elapsed(Date.now() - startedAt)}] ${msg}`);
     try {
       const payload = parseRecapPayload(task.payload);
-      step(`▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`);
+      step(
+        task.resumed
+          ? `🔁 làm tiếp việc dở (worker vừa khởi động lại): ${payload.link}${fs.existsSync(taskDir) ? " — dùng lại thư mục làm việc cũ" : " — không còn thư mục cũ, làm lại từ đầu"}`
+          : `▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
+      );
       this.progress("video_title", payload.link);
       const videoTitle = await (this.opts.videoTitle ?? defaultVideoTitle)(payload.link);
       step(`tiêu đề video: ${videoTitle ?? "(không lấy được)"}`);
@@ -230,7 +241,9 @@ export class RecapWorker {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof CancelledError) {
-        step(`⏹ dừng việc: ${message}`);
+        // Worker dừng (không phải bot điều phối huỷ) → giữ thư mục, khởi động lại làm tiếp.
+        keepDir = this.stopMode !== null;
+        step(`⏹ dừng việc: ${message}${keepDir ? " — giữ thư mục, khởi động lại sẽ làm tiếp" : ""}`);
         return "cancelled";
       }
       if (err instanceof CookieWaitAbortedError) {
@@ -255,7 +268,7 @@ export class RecapWorker {
       return "failed";
     } finally {
       this.current = null;
-      await fs.promises.rm(taskDir, { recursive: true, force: true }).catch(() => {});
+      if (!keepDir) await fs.promises.rm(taskDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -272,7 +285,14 @@ export class RecapWorker {
   ): Promise<RecapRunResult> {
     const cookies = this.opts.cookies ?? defaultCookies;
     const site = cookies.siteOf(payload.link);
-    for (let round = 0; ; round++) {
+    // Số lần chạy lại (sau khi thay cookies) lưu trong thư mục việc → khởi động lại không dùng lại lượt Claude đã hỏng.
+    const roundFile = path.join(taskDir, ".round");
+    const savedRound = Number(await fs.promises.readFile(roundFile, "utf-8").catch(() => "0")) || 0;
+    for (let round = savedRound; ; round++) {
+      if (round > savedRound) {
+        await fs.promises.mkdir(taskDir, { recursive: true });
+        await fs.promises.writeFile(roundFile, String(round));
+      }
       if (site && cookies.expired(site)) await this.waitForCookies(taskId, site, payload.link, "file cookies đã hết hạn theo ngày ghi trong file", step);
       this.progress("recapping", videoTitle ?? payload.link);
       step(round ? `chạy lại recap (lần ${round + 1}, lượt Claude mới) sau khi có cookies mới...` : "bắt đầu recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, dựng video (Claude)...");

@@ -161,8 +161,10 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
       workers.beat(workerId, workers.get(workerId) ?? {});
       const lease = await store.lease(workerId, providers, kinds);
       if (!lease) return send(res, 204);
-      console.log(`[dist] worker ${workerId} nhận ${lease.task.kind} ${lease.task.taskId} (lần ${lease.task.attempts + 1}/${lease.task.maxAttempts})`);
-      return send(res, 200, { ...taskForWorker(lease.task), leaseToken: lease.leaseToken, leaseUntil: lease.leaseUntil });
+      console.log(
+        `[dist] worker ${workerId} ${lease.resumed ? "làm tiếp việc dở" : "nhận"} ${lease.task.kind} ${lease.task.taskId} (lần ${lease.task.attempts + 1}/${lease.task.maxAttempts})`,
+      );
+      return send(res, 200, { ...taskForWorker(lease.task), leaseToken: lease.leaseToken, leaseUntil: lease.leaseUntil, ...(lease.resumed ? { resumed: true } : {}) });
     }
 
     if (route === "POST heartbeat") {

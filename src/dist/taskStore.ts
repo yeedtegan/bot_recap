@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto";
  * - Việc có `dependsOn` (taskId phải xong trước), `provider` (worker chỉ nhận việc đúng provider nó có),
  *   `priority` (so từng phần tử, nhỏ trước — vd [tập, thứ tự clip]).
  * - Worker `lease` 1 việc: nhận `leaseToken`, phải `heartbeat` trước `leaseUntil`; quá hạn → `expireLeases` trả về
- *   pending (+1 attempts).
+ *   pending (+1 attempts). Worker xin việc mà VẪN đang giữ việc (lease còn hạn, cùng workerId — vd vừa khởi động lại khi
+ *   đang làm dở) → giao lại CHÍNH việc đó (token mới, `resumed`), không giao việc mới.
  * - Kết quả (`complete`) nhận cả khi token cũ (lease đã hết/đã giao worker khác) miễn việc chưa xong — không phí lượt gen.
  *   Báo lỗi (`fail`) thì phải đúng token đang giữ.
  * - Lưu JSON (ghi file tạm rồi rename, tuần tự) sau mỗi thay đổi → bot khởi động lại đọc lại được.
@@ -68,6 +69,8 @@ export interface Lease {
   task: DistTask;
   leaseToken: string;
   leaseUntil: number;
+  /** Việc worker này đang giữ dở (khởi động lại) — làm tiếp, không phải việc mới. */
+  resumed?: boolean;
 }
 
 export type CompleteResult = "accepted" | "duplicate" | "unknown" | "cancelled";
@@ -199,6 +202,17 @@ export class TaskStore {
   /** Giao 1 việc sẵn sàng (pending + mọi dependsOn đã done + đúng provider) có priority nhỏ nhất. Không có → null. */
   async lease(workerId: string, providers: string[], kinds?: string[]): Promise<Lease | null> {
     const expired = this.expireInMemory();
+    const fits = (t: DistTask) => providers.includes(t.provider) && (kinds === undefined || kinds.includes(t.kind));
+    // Worker khởi động lại khi đang làm dở: lease cũ còn hạn, cùng workerId → giao lại chính việc đó để làm tiếp.
+    const own = [...this.tasks.values()].filter((t) => t.status === "leased" && t.workerId === workerId && fits(t)).sort(comparePriority)[0];
+    if (own) {
+      const now = this.now();
+      own.leaseToken = this.newToken();
+      own.leaseUntil = now + this.leaseMs;
+      own.updatedAt = now;
+      await this.save();
+      return { task: structuredClone(own), leaseToken: own.leaseToken, leaseUntil: own.leaseUntil, resumed: true };
+    }
     const ready = [...this.tasks.values()]
       .filter(
         (t) =>
