@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { linkKey, parseCsv, parseRecapSheet, partLabel, recapHints, sheetCsvUrl } from "./sheet";
+import { linkKey, parseCsv, parseRecapSheet, partLabel, recapHints, sameFilmTitle, sheetCsvUrl } from "./sheet";
 
 // Trích nguyên văn CSV trang "film recap" (gviz) — 2026-12-21.
 const CSV = `"STT ","Danh sách film recap","Link các phần/tập","Note","link recap (vi)",""
@@ -30,6 +30,34 @@ test("parseRecapSheet: nhóm phần theo phim, ô tên trống = phần tiếp, 
     ],
   );
   assert.equal(parts[4].note, "phần 2 )tập 1-10)");
+});
+
+test("parseRecapSheet: dòng liền nhau ghi lặp cùng tên (khác hoa/thường, khoảng trắng) = các phần của 1 phim; tên khác = phim mới", () => {
+  const T = "XUYÊN KHÔNG LÀM HOÀNG ĐẾ PHẾ VẬT đại phá 13.000 quân Thanh, chấn hưng Đại Minh";
+  const csv = [
+    `"STT","Danh sách film recap","Link các phần/tập","Note"`,
+    `"1","${T}","https://www.youtube.com/watch?v=aaaaaaaaaa1",""`,
+    `"","${T}","https://www.youtube.com/watch?v=aaaaaaaaaa2",""`,
+    `"","","https://www.youtube.com/watch?v=aaaaaaaaaa3",""`,
+    `"","  ${T.toLowerCase().replace(/ /g, "  ")} ","https://www.youtube.com/watch?v=aaaaaaaaaa4",""`,
+    `"2","PHIM KHÁC","https://www.youtube.com/watch?v=bbbbbbbbbb1",""`,
+    `"","${T}","https://www.youtube.com/watch?v=cccccccccc1",""`,
+  ].join("\n");
+  const parts = parseRecapSheet(csv);
+  assert.deepEqual(
+    parts.map((p) => [p.key.slice(3), p.partIndex, p.partCount, p.title === T ? "T" : p.title]),
+    [
+      ["aaaaaaaaaa1", 1, 4, "T"],
+      ["aaaaaaaaaa2", 2, 4, "T"],
+      ["aaaaaaaaaa3", 3, 4, "T"],
+      ["aaaaaaaaaa4", 4, 4, "T"],
+      ["bbbbbbbbbb1", 1, 1, "PHIM KHÁC"],
+      // Cùng tên nhưng KHÔNG liền nhau (có phim khác ở giữa) → phim riêng.
+      ["cccccccccc1", 1, 1, "T"],
+    ],
+  );
+  assert.equal(sameFilmTitle("Đại  Minh ", "đại minh"), true);
+  assert.equal(sameFilmTitle("Đại Minh", "Đại Minh 2"), false);
 });
 
 test("parseCsv: ngoặc kép, dấu phẩy và xuống dòng trong ô", () => {

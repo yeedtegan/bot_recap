@@ -126,6 +126,15 @@ async function defaultVideoTitle(link: string): Promise<string | undefined> {
   }
 }
 
+/** ms → "m:ss" (≥ 1 giờ: "h:mm:ss"). */
+export function elapsed(ms: number): string {
+  const t = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
 export class RecapWorker {
   private readonly heartbeatMs: number;
   private readonly pollMs: number;
@@ -197,28 +206,36 @@ export class RecapWorker {
   private async process(task: LeasedTask): Promise<"done" | "failed" | "cancelled"> {
     this.current = { taskId: task.taskId, leaseToken: task.leaseToken, phase: "starting", progressAt: Date.now(), cancelled: false };
     const taskDir = path.join(this.opts.workDir, "tasks", `${task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_")}-${randomUUID().slice(0, 8)}`);
+    const startedAt = Date.now();
+    /** Log tiến trình 1 việc: "[taskId +m:ss] bước". */
+    const step = (msg: string) => this.log(`[${task.taskId} +${elapsed(Date.now() - startedAt)}] ${msg}`);
     try {
       const payload = parseRecapPayload(task.payload);
-      this.log(`nhận việc ${task.taskId}: ${payload.link}`);
+      step(`▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`);
       this.progress("video_title", payload.link);
       const videoTitle = await (this.opts.videoTitle ?? defaultVideoTitle)(payload.link);
-      const r = await this.runWithCookies(task.taskId, payload, taskDir, videoTitle);
+      step(`tiêu đề video: ${videoTitle ?? "(không lấy được)"}`);
+      const r = await this.runWithCookies(task.taskId, payload, taskDir, videoTitle, step);
       if (this.current?.cancelled) throw new CancelledError("bị dừng");
+      const bytes = (await fs.promises.stat(r.video).catch(() => null))?.size ?? 0;
+      step(`🎬 dựng xong video ${(bytes / 1e6).toFixed(1)} MB${r.costUsd !== undefined ? ` (≈ $${r.costUsd.toFixed(2)} quy đổi, Claude ${r.minutes} phút)` : ""} — nộp cho bot điều phối...`);
       this.progress("uploading_result");
+      const upAt = Date.now();
       await this.uploadResult(task, r.video, { videoTitle, costUsd: r.costUsd, minutes: r.minutes, answer: r.answer.slice(0, 3000) });
+      step(`đã nộp video (${elapsed(Date.now() - upAt)})`);
       const done = await this.requestRetrying("POST", "/dist/complete", { workerId: this.opts.workerId, taskId: task.taskId }, {}, `báo xong ${task.taskId}`);
       const body = (await done.json().catch(() => ({}))) as { result?: string };
-      this.log(`xong việc ${task.taskId} (${body.result ?? done.status})${r.costUsd !== undefined ? ` — ≈ $${r.costUsd.toFixed(2)} quy đổi, ${r.minutes} phút` : ""}`);
+      step(`✅ xong việc (${body.result ?? done.status}) — tổng ${elapsed(Date.now() - startedAt)}`);
       return "done";
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof CancelledError) {
-        this.log(`dừng việc ${task.taskId}: ${message}`);
+        step(`⏹ dừng việc: ${message}`);
         return "cancelled";
       }
       if (err instanceof CookieWaitAbortedError) {
         // account_limit: bot điều phối trả việc về hàng đợi, không tính lần thử — máy khác (có cookies) làm.
-        this.log(`trả việc ${task.taskId} về hàng đợi: ${message}`);
+        step(`↩️ trả việc về hàng đợi: ${message}`);
         await this.request("POST", "/dist/fail", { workerId: this.opts.workerId, taskId: task.taskId, leaseToken: task.leaseToken, kind: "account_limit", error: message }).catch(
           (e) => this.log(`không trả được việc: ${e instanceof Error ? e.message : e}`),
         );
@@ -231,7 +248,7 @@ export class RecapWorker {
         this.pausedUntil = Date.now() + this.limitPauseMs;
         this.log(`Claude hết lượt — trả việc về hàng đợi, tạm dừng nhận việc tới ${new Date(this.pausedUntil).toLocaleTimeString()}.`);
       }
-      this.log(`việc ${task.taskId} lỗi [${kind}]: ${message}`);
+      step(`❌ lỗi [${kind}]: ${message}`);
       await this.request("POST", "/dist/fail", { workerId: this.opts.workerId, taskId: task.taskId, leaseToken: task.leaseToken, kind, error: message.slice(0, 2000) }).catch(
         (e) => this.log(`không báo được lỗi: ${e instanceof Error ? e.message : e}`),
       );
@@ -246,29 +263,42 @@ export class RecapWorker {
    * Chạy recap; cookies của site hết phiên (trước khi chạy: file hết hạn; sau khi chạy: yt-dlp đòi đăng nhập) → đợi cookies mới
    * rồi chạy lại từ đầu với lượt Claude mới (turnPrefix r<k>).
    */
-  private async runWithCookies(taskId: string, payload: RecapTaskPayload, taskDir: string, videoTitle: string | undefined): Promise<RecapRunResult> {
+  private async runWithCookies(
+    taskId: string,
+    payload: RecapTaskPayload,
+    taskDir: string,
+    videoTitle: string | undefined,
+    step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
+  ): Promise<RecapRunResult> {
     const cookies = this.opts.cookies ?? defaultCookies;
     const site = cookies.siteOf(payload.link);
     for (let round = 0; ; round++) {
-      if (site && cookies.expired(site)) await this.waitForCookies(taskId, site, payload.link, "file cookies đã hết hạn theo ngày ghi trong file");
+      if (site && cookies.expired(site)) await this.waitForCookies(taskId, site, payload.link, "file cookies đã hết hạn theo ngày ghi trong file", step);
       this.progress("recapping", videoTitle ?? payload.link);
+      step(round ? `chạy lại recap (lần ${round + 1}, lượt Claude mới) sau khi có cookies mới...` : "bắt đầu recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, dựng video (Claude)...");
       try {
         return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}) });
       } catch (err) {
         if (this.current?.cancelled) throw new CancelledError("bị dừng");
         const failSite = err instanceof RecapNoOutputError ? cookies.failureSite(payload.link, err.answer) : null;
         if (!failSite) throw err;
-        await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập");
+        await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập", step);
       }
     }
   }
 
   /** Báo admin 1 lần rồi đợi tới khi file cookies của `site` được thay (mới hơn lúc bắt đầu đợi) và còn hạn. */
-  private async waitForCookies(taskId: string, site: CookieSite, link: string, reason: string): Promise<void> {
+  private async waitForCookies(
+    taskId: string,
+    site: CookieSite,
+    link: string,
+    reason: string,
+    step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
+  ): Promise<void> {
     const cookies = this.opts.cookies ?? defaultCookies;
     const since = Date.now();
     this.progress("waiting_cookies", `${site}: ${link}`);
-    this.log(`việc ${taskId}: cookies ${site} hết phiên (${reason}) — đợi cookies mới.`);
+    step(`⏸ cookies ${site} hết phiên (${reason}) — đợi cookies mới...`);
     try {
       await this.opts.onCookiesNeeded?.({ workerId: this.opts.workerId, taskId, site, link, reason });
     } catch (err) {
@@ -289,7 +319,7 @@ export class RecapWorker {
       });
       this.wake = null;
     }
-    this.log(`việc ${taskId}: đã có cookies ${site} mới — chạy lại recap.`);
+    step(`▶️ đã có cookies ${site} mới sau ${elapsed(Date.now() - since)} đợi — chạy lại recap.`);
   }
 
   /** Đánh thức ngay vòng đợi (vd vừa nhận file cookies mới qua bot). */

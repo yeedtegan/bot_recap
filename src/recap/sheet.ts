@@ -5,7 +5,8 @@
  *   STT | Danh sách film recap | Link các phần/tập | Note | link recap (vi)
  *   1   | <TÊN PHIM 1>         | <link phần 1>     |      |
  *       |                      | <link phần 2>     |      |        ← ô tên trống = phần tiếp của phim ở trên
- *       | <TÊN PHIM 2>         | <link phần 1>     | phần 1 |      ← ô tên có chữ = phim mới (STT có thể trống)
+ *       | <TÊN PHIM 1>         | <link phần 3>     |      |        ← trùng tên dòng phim ngay trên = vẫn là phần tiếp
+ *       | <TÊN PHIM 2>         | <link phần 1>     | phần 1 |      ← ô tên KHÁC = phim mới (STT có thể trống)
  *       | <TÊN PHIM 3>         |                   |      |        ← chưa có link → bỏ qua
  * Đọc bằng CSV công khai của Google (gviz, chỉ 1 trang theo tên) — file phải để "ai có link đều xem được". Chỉ ĐỌC, không ghi.
  */
@@ -94,6 +95,12 @@ function columns(header: string[]): { title: number; link: number; note: number 
 }
 
 /** CSV trang "film recap" → các phần có link, theo thứ tự dòng (ô tên trống = phần tiếp của phim ở trên). */
+/** So tên phim: bỏ khác biệt hoa/thường, khoảng trắng, dạng Unicode (NFC). */
+export function sameFilmTitle(a: string, b: string): boolean {
+  const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g, " ").trim();
+  return norm(a) === norm(b);
+}
+
 export function parseRecapSheet(csv: string): SheetPart[] {
   const rows = parseCsv(csv);
   const headerAt = rows.findIndex((r) => r.some((c) => /link/i.test(c)));
@@ -104,7 +111,8 @@ export function parseRecapSheet(csv: string): SheetPart[] {
     if (i <= headerAt) return;
     const title = (r[col.title] ?? "").trim();
     const link = (r[col.link] ?? "").trim();
-    if (title) {
+    // Ô tên trống, hoặc trùng tên phim ngay trên (ghi lặp tên mỗi dòng) → phần tiếp; tên khác → phim mới.
+    if (title && !(film && sameFilmTitle(title, film.title))) {
       film = { title, parts: [] };
       films.push(film);
     }
