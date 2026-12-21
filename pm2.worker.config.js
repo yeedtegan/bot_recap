@@ -1,14 +1,13 @@
 /**
- * PM2 — chạy bot điều phối recap và recap-worker.
+ * PM2 — recap-worker (máy phụ nhận việc recap từ bot điều phối).
  *
- *   pm2 start pm2.config.js                      # cả 2 (máy vừa là bot vừa là worker)
- *   pm2 start pm2.config.js --only bot_recap     # chỉ bot điều phối (đọc .env như `npm run dev`)
- *   pm2 start pm2.config.js --only recap-worker  # chỉ máy phụ làm recap
- *   pm2 restart pm2.config.js --only recap-worker --update-env   # sau khi sửa env bên dưới
- *   pm2 save && pm2 startup                      # tự chạy lại khi khởi động máy
+ *   pm2 start pm2.worker.config.js
+ *   pm2 restart pm2.worker.config.js --update-env   # sau khi sửa env bên dưới / code / skill
+ *   pm2 logs recap-worker
+ *   pm2 save && pm2 startup                         # tự chạy lại khi khởi động máy
  *
- * - Bot điều phối lấy cấu hình từ .env (xem .env.example).
- * - Recap-worker lấy env ở khối WORKER_ENV dưới đây (ưu tiên hơn .env — dotenv không ghi đè biến đã có).
+ * - Bot điều phối dùng file riêng: pm2.bot.config.js.
+ * - Env của worker ở khối WORKER_ENV dưới đây (ưu tiên hơn .env — dotenv không ghi đè biến đã có).
  *   File này chứa token: KHÔNG commit sau khi điền (hoặc để trống ở đây và đặt trong .env / biến môi trường của shell).
  * - Chạy bằng `node --import tsx` (1 tiến trình, không cần build), không watch.
  * - treekill: false — lượt `claude -p` chạy tách tiến trình (src/claude/cli.ts), restart không được giết theo.
@@ -49,34 +48,23 @@ const WORKER_ENV = {
 // Bỏ biến trống để code dùng mặc định của nó (vd RECAP_WORKER_ID = <hostname>-recap).
 const clean = (env) => Object.fromEntries(Object.entries(env).filter(([, v]) => v !== ""));
 
-const common = {
-  cwd: __dirname,
-  interpreter: "node",
-  interpreter_args: "--import tsx",
-  watch: false,
-  autorestart: true,
-  treekill: false,
-  restart_delay: 5000,
-  max_restarts: 50,
-  time: true,
-  merge_logs: true,
-};
-
 module.exports = {
   apps: [
     {
-      ...common,
-      name: "bot_recap",
-      script: "src/index.ts",
-      kill_timeout: 10000,
-      env: { NODE_ENV: "production" },
-    },
-    {
-      ...common,
       name: "recap-worker",
       script: "scripts/recap-worker.ts",
-      // SIGTERM lần 1 = làm nốt phim rồi thoát; quá hạn pm2 SIGKILL, bot điều phối tự thu hồi lease và giao lại việc.
+      cwd: __dirname,
+      interpreter: "node",
+      interpreter_args: "--import tsx",
+      watch: false,
+      autorestart: true,
+      treekill: false,
+      restart_delay: 5000,
+      max_restarts: 50,
+      // SIGTERM lần 1 = làm nốt phim rồi thoát (đang đợi cookies → trả việc ngay); quá hạn pm2 SIGKILL, bot điều phối tự thu hồi lease.
       kill_timeout: 30000,
+      time: true,
+      merge_logs: true,
       env: { NODE_ENV: "production", ...clean(WORKER_ENV) },
     },
   ],

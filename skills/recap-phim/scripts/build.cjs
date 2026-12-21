@@ -55,6 +55,24 @@ const probe = (f, what) =>
 	execFileSync('ffprobe', ['-v', 'error', ...what, '-of', 'csv=p=0', f]).toString().trim();
 const dur = (f) => Number(probe(f, ['-show_entries', 'format=duration']));
 
+/**
+ * Many tracks open with a long near-silent intro (Interloper: ~78 s, Exhilarate: ~27 s, Heroic Age: ~36 s), so a short
+ * recap would have no audible music at all. Cut the leading silence (below -45 dB) into WORK/music-start.flac and loop
+ * that, so the music is heard from the first second of the video. Returns the original file when it starts audibly.
+ */
+function musicFromFirstSound(file) {
+	const log = require('node:child_process')
+		.spawnSync('ffmpeg', ['-nostats', '-hide_banner', '-t', '240', '-i', file, '-af', 'silencedetect=noise=-45dB:d=0.3', '-f', 'null', '-'])
+		.stderr.toString();
+	const m = log.match(/silence_start: (-?[\d.]+)\s[\s\S]*?silence_end: ([\d.]+)/);
+	const start = m && Number(m[1]) <= 0.05 ? Number(m[2]) : 0;
+	if (start < 0.3) return file;
+	const out = path.join(WORK, 'music-start.flac');
+	execFileSync('ffmpeg', ['-y', '-v', 'error', '-ss', start.toFixed(3), '-i', file, '-vn', '-c:a', 'flac', out]);
+	console.log('music', path.basename(file), 'skips', start.toFixed(1) + 's of silent intro');
+	return out;
+}
+
 /** One line if it fits, else the most balanced two lines */
 function wrap(text, max) {
 	if (text.length <= max) return [text];
@@ -202,12 +220,13 @@ function ttsLinh(id, s, voice) {
 	const joined = path.join(WORK, 'joined.mp4');
 	execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', joined]);
 	const len = dur(joined);
+	const music = MUSIC === 'none' ? MUSIC : musicFromFirstSound(MUSIC);
 	const norm = 'loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000';
 	const mix =
 		MUSIC === 'none'
 			? ['-i', joined, '-af', norm, '-map', '0:v', '-map', '0:a']
-			: ['-i', joined, '-stream_loop', '-1', '-i', MUSIC, '-filter_complex',
-				`[1:a]atrim=0:${len},asetpts=N/SR/TB,volume=${MUSIC_VOLUME},afade=t=in:d=1.5,afade=t=out:st=${(len - 3).toFixed(2)}:d=3,aresample=48000[m];` +
+			: ['-i', joined, '-stream_loop', '-1', '-i', music, '-filter_complex',
+				`[1:a]atrim=0:${len},asetpts=N/SR/TB,volume=${MUSIC_VOLUME},afade=t=in:d=0.3,afade=t=out:st=${(len - 3).toFixed(2)}:d=3,aresample=48000[m];` +
 					`[0:a][m]amix=inputs=2:duration=first:normalize=0,${norm}[a]`, '-map', '0:v', '-map', '[a]'];
 	execFileSync('ffmpeg', ['-y', '-v', 'error', ...mix, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', OUT]);
 	console.log('OUT', OUT, len.toFixed(1) + 's', 'work:', WORK);

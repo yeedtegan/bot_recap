@@ -34,7 +34,7 @@ npm run build && npm start      # bản build
 
 Lên VPS từ máy này: `bash deploy/deploy.sh root@<ip> [--yt-cookies f] [--fb-cookies f]`. Lệnh này rsync repo và chạy `setup-vps.sh`.
 
-**Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap) và `CLAUDE_BROKER_*`. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.config.js --only recap-worker` (env của worker nằm trong `pm2.config.js`).
+**Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap) và `CLAUDE_BROKER_*`. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.worker.config.js` (env của worker nằm trong file này). Bot điều phối: `pm2 start pm2.bot.config.js` (đọc `.env`).
 
 Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.config/yt-cookies.txt` trên máy đó). Đặt `RECAP_WORKER_BOT_TOKEN` (mỗi máy 1 bot riêng tạo bằng @BotFather) và `ADMINS` thì worker chạy thêm một bot Telegram có nút **🍪 Cookies `<workerId>`** để admin gửi file cookies cho máy đó. Cookies hết phiên thì worker giữ việc, báo admin qua bot này rồi đợi; nhận file mới thì chạy lại recap. Worker bị dừng khi đang đợi thì trả việc về hàng đợi cho máy khác.
 
