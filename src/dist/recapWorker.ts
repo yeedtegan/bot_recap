@@ -17,6 +17,7 @@
  *   Worker bị dừng trong lúc đợi → trả việc về hàng đợi (không tính lần thử) cho máy khác làm.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -136,19 +137,32 @@ async function defaultVideoTitle(link: string, files?: CookieFiles): Promise<str
   const site = siteOfLink(link);
   const cookieFile = site ? cookiesPath(site, files) : "";
   const attempts: string[][] = [[]];
+  // yt-dlp ghi đè file --cookies → đưa BẢN SAO tạm (của bản làm việc <file>.work nếu mới hơn file gốc — như download.sh),
+  // không đụng file gốc / bản làm việc.
+  let tmpDir = "";
   if (cookieFile && fs.existsSync(cookieFile) && fs.statSync(cookieFile).size > 0) {
+    const work = `${cookieFile}.work`;
+    const src = fs.existsSync(work) && fs.statSync(work).mtimeMs >= fs.statSync(cookieFile).mtimeMs ? work : cookieFile;
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "title-ck-"));
+    const copy = path.join(tmpDir, "cookies.txt");
+    fs.copyFileSync(src, copy);
+    fs.chmodSync(copy, 0o600);
     // YTDLP_YT_COOKIES_FIRST=1 (IP bị YouTube chặn hẳn khi không đăng nhập): link YouTube dùng cookie luôn, không thử không cookie.
     if (site === "youtube" && process.env.YTDLP_YT_COOKIES_FIRST === "1") attempts.length = 0;
-    attempts.push(["--cookies", cookieFile]);
+    attempts.push(["--cookies", copy]);
   }
-  for (const extra of attempts) {
-    try {
-      const { stdout } = await execFileAsync("yt-dlp", [...base, ...extra, link], { timeout: 90_000 });
-      const title = stdout.trim().split("\n").pop();
-      if (title) return title;
-    } catch {
-      // thử cách tiếp theo
+  try {
+    for (const extra of attempts) {
+      try {
+        const { stdout } = await execFileAsync("yt-dlp", [...base, ...extra, link], { timeout: 90_000 });
+        const title = stdout.trim().split("\n").pop();
+        if (title) return title;
+      } catch {
+        // thử cách tiếp theo
+      }
     }
+  } finally {
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   return undefined;
 }

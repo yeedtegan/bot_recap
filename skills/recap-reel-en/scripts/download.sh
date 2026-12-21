@@ -10,6 +10,10 @@
 #     đã đặt file riêng của site — nhiều worker 1 máy không dùng chung cookies)
 #   hoặc YTDLP_BROWSER=chrome để đọc cookie thẳng từ trình duyệt (chỉ máy có trình duyệt).
 #   Không in nội dung cookie ra log.
+# - File cookie gốc (bản admin gửi) KHÔNG đưa thẳng cho yt-dlp — yt-dlp ghi đè file --cookies sau mỗi lần chạy (YouTube xoay
+#   cookie / trả cookie đã đăng xuất → hỏng file gốc). yt-dlp dùng bản làm việc <file>.work (giữ cookie xoay vòng giữa các lần);
+#   file gốc mới hơn (vừa gửi cookies mới) → chép lại bản làm việc. Bản làm việc bị đòi đăng nhập mà khác file gốc → khôi phục
+#   từ file gốc, thử lại 1 lần. File gốc chỉ đổi khi admin gửi → worker không tưởng nhầm "đã có cookies mới".
 # - YouTube cần JS runtime: dùng deno nếu có, không thì node (--js-runtimes node).
 # - Giảm bị YouTube coi là bot: 1 lần gọi yt-dlp / lần thử (in INFO + tải chung), nghỉ giữa các request (--sleep-requests);
 #   PO Token tự dùng nếu máy cài plugin bgutil-ytdlp-pot-provider (deploy/setup-vps.sh).
@@ -28,6 +32,9 @@ mkdir -p "$OUT_DIR"
 
 OPTS=(--no-playlist --sleep-requests 1)
 COOKIE_OPTS=()
+WORK=""
+# Bản làm việc = bản sao file cookie gốc (quyền 600).
+reset_work() { (umask 077; cp "$COOKIES" "$WORK.tmp") && chmod 600 "$WORK.tmp" && mv -f "$WORK.tmp" "$WORK"; }
 COOKIES="${YTDLP_COOKIES:-}"
 if [ -z "$COOKIES" ]; then
 	case "$LINK" in
@@ -45,7 +52,9 @@ if [ -z "$COOKIES" ]; then
 fi
 if [ -n "$COOKIES" ]; then
 	[ -s "$COOKIES" ] || { echo "Không đọc được file cookie: $COOKIES" >&2; exit 1; }
-	COOKIE_OPTS=(--cookies "$COOKIES")
+	WORK="$COOKIES.work"
+	{ [ -s "$WORK" ] && [ ! "$COOKIES" -nt "$WORK" ]; } || reset_work
+	COOKIE_OPTS=(--cookies "$WORK")
 elif [ -n "${YTDLP_BROWSER:-}" ]; then
 	COOKIE_OPTS=(--cookies-from-browser "$YTDLP_BROWSER")
 fi
@@ -62,19 +71,28 @@ fetch() {
 	grep '^INFO ' <<<"$out" | head -1 || true
 	FILE=$(grep -v '^INFO ' <<<"$out" | tail -1) || true
 }
+# Tải bằng cookie; bản làm việc hỏng (khác file gốc) → khôi phục từ file gốc, thử lại 1 lần.
+fetch_cookie() {
+	fetch "${COOKIE_OPTS[@]}"
+	if [ ! -s "$FILE" ] && [ -n "$WORK" ] && ! cmp -s "$COOKIES" "$WORK"; then
+		echo "Bản cookie làm việc bị đòi đăng nhập → khôi phục từ file gốc, thử lại" >&2
+		reset_work
+		fetch "${COOKIE_OPTS[@]}"
+	fi
+}
 FILE=""
 IS_YT=0
 case "$LINK" in *youtube.com*|*youtu.be*) IS_YT=1 ;; esac
 if [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ] && [ ${#COOKIE_OPTS[@]} -gt 0 ]; then
 	echo "TẢI YouTube bằng cookie luôn (YTDLP_YT_COOKIES_FIRST=1): ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
-	fetch "${COOKIE_OPTS[@]}"
+	fetch_cookie
 else
 	echo "TẢI không cookie..." >&2
 	fetch
 fi
 if [ ! -s "$FILE" ] && [ ${#COOKIE_OPTS[@]} -gt 0 ] && ! { [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ]; }; then
 	echo "Không cookie thất bại → tải lại bằng cookie ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
-	fetch "${COOKIE_OPTS[@]}"
+	fetch_cookie
 fi
 [ -s "$FILE" ] || { echo "Tải thất bại: $LINK (video riêng tư / YouTube chặn IP → cần file cookie còn hạn, xem đầu script)" >&2; exit 1; }
 ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of csv=p=0 "$FILE" | tr '\n' ' '
