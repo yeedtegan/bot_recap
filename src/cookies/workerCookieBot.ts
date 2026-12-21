@@ -200,13 +200,6 @@ export function startWorkerCookieBot(opts: WorkerCookieBotOptions): WorkerCookie
   let stopped = false;
   bot
     .launch(() => {
-      log(`đang chạy — ${groupId !== 0 ? `nhóm ${groupId} + ` : ""}chat riêng với admin, nút "${button}", /test gửi tin thử.`);
-      void bot.telegram
-        .setMyCommands([
-          { command: "start", description: "Trạng thái cookies của máy" },
-          { command: "test", description: "Gửi tin thử cho admin / nhóm" },
-        ])
-        .catch(() => {});
       // Báo admin / nhóm mỗi lần khởi động (kèm trạng thái cookies) — cũng là cách thấy ngay admin nào chưa /start bot.
       if (alertTargets.length) void sendTest(STARTUP);
     })
