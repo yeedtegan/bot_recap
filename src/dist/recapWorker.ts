@@ -127,7 +127,8 @@ export async function defaultCheckReady(lang: RecapLang = "vi"): Promise<string>
 
 /**
  * Tiêu đề video (yt-dlp) — giống skills/.../download.sh: máy không có deno thì dùng node làm JS runtime (YouTube cần),
- * thử KHÔNG cookie trước, bị chặn ("Sign in to confirm you're not a bot"…) mà máy có file cookies của site → thử lại bằng cookie.
+ * thử KHÔNG cookie trước, bị chặn ("Sign in to confirm you're not a bot"…) mà máy có file cookies của site → thử lại bằng cookie
+ * (YTDLP_YT_COOKIES_FIRST=1: link YouTube dùng cookie luôn).
  */
 async function defaultVideoTitle(link: string, files?: CookieFiles): Promise<string | undefined> {
   const base = ["--no-playlist", "--sleep-requests", "1", "--skip-download", "--print", "title"];
@@ -135,7 +136,11 @@ async function defaultVideoTitle(link: string, files?: CookieFiles): Promise<str
   const site = siteOfLink(link);
   const cookieFile = site ? cookiesPath(site, files) : "";
   const attempts: string[][] = [[]];
-  if (cookieFile && fs.existsSync(cookieFile) && fs.statSync(cookieFile).size > 0) attempts.push(["--cookies", cookieFile]);
+  if (cookieFile && fs.existsSync(cookieFile) && fs.statSync(cookieFile).size > 0) {
+    // YTDLP_YT_COOKIES_FIRST=1 (IP bị YouTube chặn hẳn khi không đăng nhập): link YouTube dùng cookie luôn, không thử không cookie.
+    if (site === "youtube" && process.env.YTDLP_YT_COOKIES_FIRST === "1") attempts.length = 0;
+    attempts.push(["--cookies", cookieFile]);
+  }
   for (const extra of attempts) {
     try {
       const { stdout } = await execFileAsync("yt-dlp", [...base, ...extra, link], { timeout: 90_000 });

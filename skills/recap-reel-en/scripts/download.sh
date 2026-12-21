@@ -13,6 +13,8 @@
 # - YouTube cần JS runtime: dùng deno nếu có, không thì node (--js-runtimes node).
 # - Giảm bị YouTube coi là bot: 1 lần gọi yt-dlp / lần thử (in INFO + tải chung), nghỉ giữa các request (--sleep-requests);
 #   PO Token tự dùng nếu máy cài plugin bgutil-ytdlp-pot-provider (deploy/setup-vps.sh).
+# - YTDLP_YT_COOKIES_FIRST=1 (máy có IP bị YouTube chặn hẳn khi không đăng nhập, vd VPS): link YouTube tải BẰNG cookie
+#   ngay, không thử không cookie (lượt thử chắc chắn bị chặn chỉ làm IP / tài khoản bị đánh dấu nặng hơn). Link khác giữ nguyên.
 set -euo pipefail
 LINK="$1"; OUT_DIR="${2:-$HOME/Downloads}"
 if [ "$(uname)" = Darwin ]; then
@@ -61,9 +63,16 @@ fetch() {
 	FILE=$(grep -v '^INFO ' <<<"$out" | tail -1) || true
 }
 FILE=""
-echo "TẢI không cookie..." >&2
-fetch
-if [ ! -s "$FILE" ] && [ ${#COOKIE_OPTS[@]} -gt 0 ]; then
+IS_YT=0
+case "$LINK" in *youtube.com*|*youtu.be*) IS_YT=1 ;; esac
+if [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ] && [ ${#COOKIE_OPTS[@]} -gt 0 ]; then
+	echo "TẢI YouTube bằng cookie luôn (YTDLP_YT_COOKIES_FIRST=1): ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
+	fetch "${COOKIE_OPTS[@]}"
+else
+	echo "TẢI không cookie..." >&2
+	fetch
+fi
+if [ ! -s "$FILE" ] && [ ${#COOKIE_OPTS[@]} -gt 0 ] && ! { [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ]; }; then
 	echo "Không cookie thất bại → tải lại bằng cookie ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
 	fetch "${COOKIE_OPTS[@]}"
 fi
