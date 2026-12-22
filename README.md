@@ -26,8 +26,9 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
 1. Đọc sheet từ trên xuống, ghép link recap trong sổ `storage/recap-sheet/state.json`, ghi
    `storage/youtube-upload/danh-sach.csv`: tên phim, phần (thứ tự trong sheet), link gốc, link recap, trạng thái, link YouTube,
    danh sách phát.
-2. Phim **đủ tập** (mọi link của phim trên sheet đã recap xong): tạo danh sách phát (1 lần cho mỗi tên phim), upload các phần chưa
-   upload theo thứ tự (`<Tên phim> | Phần k`, chế độ `YT_PRIVACY`, mặc định public) rồi thêm vào danh sách phát. Sheet thêm phần
+2. Mỗi phim upload các phần **liền mạch từ phần 1** (thứ tự trên sheet) đã recap xong, dừng ở phần đầu tiên chưa xong. Ví dụ phần
+   1–3 xong, 4–6 chưa, 7–8 xong thì upload 1–3; khi 4–6 xong thì upload tiếp 4–8. Tạo danh sách phát (1 lần cho mỗi tên phim), upload
+   theo thứ tự (`<Tên phim> | Phần k`, chế độ `YT_PRIVACY`, mặc định public) rồi thêm vào danh sách phát. Sheet thêm phần
    mới sau này thì upload tiếp vào cùng danh sách phát.
 3. Sổ `storage/youtube-upload/state.json` đánh dấu video đã upload, nên chạy lại không upload lại.
 4. Chống trùng cả khi sổ chưa ghi (lần trước dừng giữa chừng, upload qua Studio chưa ghi sổ, upload tay): trước khi tạo danh sách
@@ -61,7 +62,7 @@ danh sách phát, để công khai, rồi ghi sổ. Cách này không bị giớ
   Playwright MCP (`claude mcp add playwright -- npx @playwright/mcp@latest --browser chrome --user-data-dir ~/.config/yt-studio-chrome`,
   lần đầu tự đăng nhập Google trong cửa sổ đó) hoặc Claude in Chrome kèm computer use.
 - Cài skill cho Claude Code trên máy đó: `ln -s <repo>/skills/youtube-studio-upload ~/.claude/skills/`, rồi nói với Claude
-  "upload các phim đủ tập lên YouTube" (cho Claude địa chỉ ssh của VPS bot).
+  "upload các phim recap lên YouTube" (cho Claude địa chỉ ssh của VPS bot).
 
 ## Tài khoản Claude
 
@@ -98,7 +99,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 | `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
-| `src/youtube/` | `uploadPlan.ts` (sheet + sổ recap → danh sách, phim đủ tập), `youtubeApi.ts` (YouTube Data API: upload, danh sách phát) |
+| `src/youtube/` | `uploadPlan.ts` (sheet + sổ recap → danh sách, phần liền mạch cần upload), `youtubeApi.ts` (YouTube Data API: upload, danh sách phát) |
 | `skills/` | skill `recap-phim`, `recap-reel-en` (SKILL.md, references, scripts, nhạc), `youtube-studio-upload` (upload qua YouTube Studio) |
 | `deploy/` | `deploy.sh`, `setup-vps.sh`, `run-recap.sh` (chạy tay ngoài bot, có ghi chi phí) |
 

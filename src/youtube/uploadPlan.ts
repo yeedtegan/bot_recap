@@ -2,8 +2,9 @@
  * Kế hoạch upload video recap lên YouTube (scripts/youtube-upload.ts) — phần thuần logic, không gọi mạng:
  * - Đọc sheet từ trên xuống (parseRecapSheet) + sổ recap của bot điều phối (storage/recap-sheet/state.json)
  *   → danh sách dòng: tên phim, phần k/n (thứ tự trong sheet), link gốc, link recap, trạng thái.
- * - Phim "đủ tập" = MỌI link của phim trên sheet đã recap xong → upload các phần chưa upload, theo thứ tự, vào danh sách
- *   phát của phim (1 danh sách phát / tên phim). Sheet thêm phần mới sau này → upload thêm vào cùng danh sách phát.
+ * - Upload các phần LIỀN MẠCH từ phần 1 (thứ tự trên sheet) đã recap xong, dừng ở phần đầu tiên chưa xong (đang recap / lỗi /
+ *   chưa xếp): vd phần 1–3 xong, 4–6 chưa, 7–8 xong → upload 1–3; khi 4–6 xong thì upload tiếp 4–8. Mỗi phim 1 danh sách
+ *   phát, thứ tự trong danh sách = thứ tự phần. Sheet thêm phần mới sau này → upload thêm vào cùng danh sách phát.
  * - Sổ upload (storage/youtube-upload/state.json) đánh dấu video đã upload / đã thêm vào danh sách phát → chạy lại không
  *   upload lại.
  */
@@ -57,7 +58,9 @@ export interface PlanFilm {
   rows: PlanRow[];
   /** Mọi phần đã recap xong (hoặc đã upload). */
   complete: boolean;
-  /** Phần cần upload (theo thứ tự) / đã upload mà chưa vào danh sách phát. */
+  /** Phần đầu tiên (thứ tự sheet) chưa recap xong — các phần từ đây trở đi chờ (giữ thứ tự trong danh sách phát). */
+  blockedAt?: PlanRow;
+  /** Phần cần upload (liền mạch từ phần 1, theo thứ tự) / đã upload mà chưa vào danh sách phát. */
   toUpload: PlanRow[];
   toAddToPlaylist: PlanRow[];
 }
@@ -151,13 +154,16 @@ export function buildPlan(parts: SheetPart[], ledger: Record<string, LedgerItem>
     groups[groups.length - 1].push(r);
   }
   const films = groups.map((g): PlanFilm => {
-    const complete = g.every((r) => r.status === "đã recap" || r.status === "đã upload");
+    const ok = (r: PlanRow) => r.status === "đã recap" || r.status === "đã upload";
+    const blockedAt = g.find((r) => !ok(r));
+    const ready = blockedAt ? g.slice(0, g.indexOf(blockedAt)) : g;
     return {
       filmKey: g[0].filmKey,
       film: g[0].film,
       rows: g,
-      complete,
-      toUpload: complete ? g.filter((r) => r.status === "đã recap") : [],
+      complete: !blockedAt,
+      ...(blockedAt ? { blockedAt } : {}),
+      toUpload: ready.filter((r) => r.status === "đã recap"),
       toAddToPlaylist: g.filter((r) => r.status === "đã upload" && !state.videos[r.key]?.inPlaylist),
     };
   });
@@ -173,7 +179,7 @@ export interface UploadJob {
   addToPlaylist: { key: string; part: number; videoId: string }[];
 }
 
-/** Việc cần làm cho Claude upload qua YouTube Studio (--next-json): phim đủ tập theo thứ tự sheet, tối đa `limit` video. */
+/** Việc cần làm cho Claude upload qua YouTube Studio (--next-json): các phần liền mạch đã recap xong, theo thứ tự sheet, tối đa `limit` video. */
 export function nextJobs(films: PlanFilm[], state: UploadState, privacy: string, limit = Infinity, extra = ""): UploadJob[] {
   const out: UploadJob[] = [];
   let n = 0;

@@ -15,7 +15,7 @@ const CSV = [
 const parts = parseRecapSheet(CSV);
 const done = (n: string): LedgerItem => ({ status: "done", url: `https://files.example/recap_${n}.mp4` });
 
-test("buildPlan: phim đủ tập (mọi link đã recap) mới upload, theo thứ tự sheet; phim thiếu phần thì chờ", () => {
+test("buildPlan: upload các phần liền mạch đã recap xong theo thứ tự sheet, dừng ở phần đầu tiên chưa xong", () => {
   const ledger: Record<string, LedgerItem> = {
     "yt:aaaaaaaaaa1": done("a1"),
     "yt:aaaaaaaaaa2": done("a2"),
@@ -34,7 +34,11 @@ test("buildPlan: phim đủ tập (mọi link đã recap) mới upload, theo th�
       ["PHIM C", 1, 1, "lỗi recap"],
     ],
   );
-  assert.deepEqual(films.map((f) => [f.complete, f.toUpload.map((r) => r.part)]), [[true, [1, 2]], [false, []], [false, []]]);
+  // PHIM B: phần 1 xong, phần 2 đang recap → upload phần 1, chờ phần 2. PHIM C: phần 1 lỗi → chờ.
+  assert.deepEqual(
+    films.map((f) => [f.complete, f.toUpload.map((r) => r.part), f.blockedAt?.part ?? null]),
+    [[true, [1, 2], null], [false, [1], 2], [false, [], 1]],
+  );
   assert.equal(rows[0].recapUrl, "https://files.example/recap_a1.mp4");
   assert.equal(rows[4].error, "unavailable: video bị xoá");
 });
@@ -87,6 +91,8 @@ test("nextJobs + markUploaded (upload qua YouTube Studio): theo thứ tự, --li
     ["A", "PLplaylist0001", ["yt:aaaaaaaaaa2"]],
     ["PHIM C", null, ["yt:cccccccccc1"]],
   ]);
+  // PHIM B chưa phần nào xong (phần 1 chưa xếp) → không có việc.
+  assert.ok(!jobs.some((j) => j.film === "PHIM B"));
   assert.equal(state.videos["yt:aaaaaaaaaa1"].inPlaylist, true);
 });
 
@@ -109,4 +115,26 @@ test("findUploaded: video cùng tiêu đề đã có trên kênh (upload trướ
   assert.equal(findUploaded(uploads, `${A} | Phần 2`)?.id, "V_a2");
   assert.equal(findUploaded(uploads, `${A} | Phần 3`), undefined);
   assert.equal(findUploaded(uploads, "PHIM B | Phần 1")?.id, "V_other");
+});
+
+test("buildPlan: phần 1–3 xong, 4–6 chưa, 7–8 xong → upload 1–3; 4–6 xong thì upload tiếp 4–8", () => {
+  const csv = [`"STT","Danh sách film recap","Link các phần/tập","Note"`]
+    .concat([1, 2, 3, 4, 5, 6, 7, 8].map((n) => `"","PHIM D","https://www.youtube.com/watch?v=dddddddddd${n}",""`))
+    .join("\n");
+  const d = parseRecapSheet(csv);
+  const ledger: Record<string, LedgerItem> = {};
+  for (const n of [1, 2, 3, 7, 8]) ledger[`yt:dddddddddd${n}`] = done(`d${n}`);
+  ledger["yt:dddddddddd4"] = { status: "queued" };
+  ledger["yt:dddddddddd5"] = { status: "failed", error: "lỗi" };
+  const state = emptyUploadState();
+  let [film] = buildPlan(d, ledger, state).films;
+  assert.deepEqual(film.toUpload.map((r) => r.part), [1, 2, 3]);
+  assert.equal(film.blockedAt?.part, 4);
+
+  // Đã upload 1–3; 4–6 recap xong → upload tiếp 4–8 (theo thứ tự).
+  for (const n of [1, 2, 3]) state.videos[`yt:dddddddddd${n}`] = { videoId: `V${n}`, title: "t", uploadedAt: "x", inPlaylist: true };
+  for (const n of [4, 5, 6]) ledger[`yt:dddddddddd${n}`] = done(`d${n}`);
+  [film] = buildPlan(d, ledger, state).films;
+  assert.deepEqual(film.toUpload.map((r) => r.part), [4, 5, 6, 7, 8]);
+  assert.equal(film.blockedAt, undefined);
 });

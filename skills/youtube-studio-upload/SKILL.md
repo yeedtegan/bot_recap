@@ -1,6 +1,6 @@
 ---
 name: youtube-studio-upload
-description: Upload các video recap phim (FilmFever) lên YouTube bằng trình duyệt qua YouTube Studio, theo danh sách Google Sheet của bot recap — phim nào đủ tập thì tạo danh sách phát và upload từng phần theo thứ tự, đánh dấu vào sổ upload để không upload lại. Dùng khi người dùng muốn "upload recap lên YouTube", "đăng video recap lên kênh", "upload phim đủ tập", "upload bằng Claude / bằng trình duyệt".
+description: Upload các video recap phim (FilmFever) lên YouTube bằng trình duyệt qua YouTube Studio, theo danh sách Google Sheet của bot recap — mỗi phim 1 danh sách phát, upload các phần liền mạch đã recap xong theo thứ tự sheet, đánh dấu vào sổ upload để không upload lại. Dùng khi người dùng muốn "upload recap lên YouTube", "đăng video recap lên kênh", "upload phim đủ tập", "upload bằng Claude / bằng trình duyệt".
 ---
 
 # Upload video recap lên YouTube qua YouTube Studio (trình duyệt)
@@ -36,7 +36,8 @@ JSON `jobs`: mỗi mục là một phim ĐỦ TẬP, theo thứ tự sheet:
 - `upload[]` theo thứ tự phần: `key`, `part`, `partCount`, `title`, `description`, `recapUrl`;
 - `addToPlaylist[]`: phần đã upload nhưng chưa vào danh sách phát (`key`, `videoId`).
 
-`jobs` rỗng → báo "không có phim nào đủ tập cần upload" (kèm file `csv` trong JSON để người dùng xem), dừng.
+`jobs` chỉ gồm các phần LIỀN MẠCH từ phần 1 đã recap xong (phần sau chỗ còn đang recap / lỗi thì chờ lần sau) — không tự upload
+phần nào ngoài `jobs`. `jobs` rỗng → báo "không có phần nào cần upload" (kèm file `csv` trong JSON để người dùng xem), dừng.
 
 ## 2. Upload từng phần (đúng thứ tự, xong phần này mới sang phần sau)
 

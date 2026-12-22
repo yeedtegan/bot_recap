@@ -1,14 +1,14 @@
 /**
  * Upload video recap lên YouTube theo Google Sheet — chạy tay trên máy bot điều phối:
  *
- *   npm run youtube-upload                 # ghi danh sách + upload phim đã đủ tập
+ *   npm run youtube-upload                 # ghi danh sách + upload các phần đã recap xong (liền mạch từ phần 1)
  *   npm run youtube-upload -- --dry-run    # chỉ ghi danh sách + in kế hoạch, không upload
  *   npm run youtube-upload -- --limit 3    # upload tối đa 3 video lần này
  *   npm run youtube-upload -- --auth       # lần đầu: lấy YT_REFRESH_TOKEN (ghi vào .env)
  *
  * Upload bằng Claude qua trình duyệt (skill skills/youtube-studio-upload — không cần API, không giới hạn ~6 video/ngày):
  *   npm run -s youtube-upload -- --next-json [--limit N]
- *       → JSON việc cần làm: phim đủ tập, tiêu đề / mô tả / danh sách phát / link recap của từng phần chưa upload
+ *       → JSON việc cần làm: các phần liền mạch đã recap xong, tiêu đề / mô tả / danh sách phát / link recap của từng phần chưa upload
  *   npm run -s youtube-upload -- --mark <key> --video-id <id> [--playlist-id <id>]
  *       → ghi vào sổ upload là phần <key> đã upload (đã vào danh sách phát của phim) — chạy lại không upload lại
  *
@@ -16,8 +16,8 @@
  * 1. Đọc sheet (RECAP_SHEET_URL, trang RECAP_SHEET_TAB) từ trên xuống + sổ recap storage/recap-sheet/state.json
  *    → ghi storage/youtube-upload/danh-sach.csv: tên phim, phần k (thứ tự trong sheet), link gốc, link recap, trạng thái,
  *    link YouTube, danh sách phát.
- * 2. Phim đủ tập (mọi link của phim trên sheet đã recap xong): tạo danh sách phát (1 lần / tên phim) rồi upload các phần chưa
- *    upload theo thứ tự, thêm vào danh sách phát. Tiêu đề "<Tên phim> | Phần k", chế độ YT_PRIVACY (mặc định public).
+ * 2. Mỗi phim: upload các phần LIỀN MẠCH từ phần 1 (thứ tự sheet) đã recap xong, dừng ở phần đầu tiên chưa xong (vd 1–3 xong,
+ *    4–6 chưa, 7–8 xong → upload 1–3; 4–6 xong thì upload tiếp 4–8). Tạo danh sách phát (1 lần / tên phim), thêm theo thứ tự. Tiêu đề "<Tên phim> | Phần k", chế độ YT_PRIVACY (mặc định public).
  * 3. Sổ storage/youtube-upload/state.json đánh dấu video đã upload / đã vào danh sách phát → chạy lại không upload lại.
  *    Hết hạn mức YouTube (~6 video/ngày) → dừng, lần sau chạy tiếp.
  */
@@ -195,10 +195,11 @@ async function main(): Promise<void> {
     console.log(`Sheet: ${plan.rows.length} link, ${plan.films.length} phim → ${CSV}`);
 
     const ready = plan.films.filter((f) => f.toUpload.length || f.toAddToPlaylist.length);
-    const waiting = plan.films.filter((f) => !f.complete);
-    for (const f of waiting) {
-      const notDone = f.rows.filter((r) => r.status !== "đã recap" && r.status !== "đã upload");
-      console.log(`⏳ chưa đủ tập: ${f.film} — ${notDone.map((r) => `phần ${r.part} ${r.status}`).join(", ")}`);
+    for (const f of plan.films) {
+      if (!f.blockedAt) continue;
+      const b = f.blockedAt;
+      const done = f.rows.filter((r) => r.part < b.part).length;
+      console.log(`⏸ ${f.film}: ${done ? `upload tới phần ${done}, ` : ""}chờ phần ${b.part}/${b.partCount} (${b.status}${b.error ? `: ${b.error.slice(0, 80)}` : ""})`);
     }
     if (!ready.length) {
       console.log("Không có video nào cần upload.");
