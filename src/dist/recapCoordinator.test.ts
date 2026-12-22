@@ -255,6 +255,27 @@ test("recap-worker: cookies hết phiên → báo 1 lần, giữ việc, có coo
     assert.equal(t?.status, "pending");
     assert.equal(t?.attempts, 0);
     assert.equal(s.sent.length, 2, "trả việc về hàng đợi → không báo lỗi vào nhóm");
+
+    // 4) Máy khác nhận lại việc đó; video gốc đã bị xoá → báo lỗi ngay (không đợi cookies, không giao máy khác thử lại),
+    //    dù câu trả lời có "Sign in".
+    const goneNeeded: string[] = [];
+    const gone = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "cookie-worker-3", workDir: path.join(s.root, "w3"),
+      heartbeatMs: 60_000, cookiePollMs: 5, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      cookies: { siteOf: () => "youtube", renewedSince: () => false, failureSite: () => "youtube" },
+      onCookiesNeeded: (e) => void goneNeeded.push(e.site),
+      run: async () => {
+        throw new RecapNoOutputError(
+          "Sign in to confirm you're not a bot\nERROR: [youtube] vid3: Video unavailable. This video has been removed by the uploader",
+          "không có recap.mp4",
+        );
+      },
+    });
+    assert.equal(await gone.runOnce(), "failed");
+    assert.deepEqual(goneNeeded, [], "không đợi cookies");
+    assert.equal(s.store.get(recapTaskId("yt:vid3"))?.status, "failed");
+    assert.equal(s.sent.length, 3);
+    assert.match(s.sent[2], /^❌ Recap lỗi — phim Phim C.*unavailable: video gốc không còn tải được: .*removed by the uploader/);
   } finally {
     await server.close();
   }

@@ -24,8 +24,9 @@ export type TaskStatus = "pending" | "leased" | "done" | "failed" | "blocked" | 
  * - transient / stuck / bad_output: tính 1 lần thử (quá maxAttempts → failed).
  * - account_limit: tài khoản worker hết lượt — trả lại hàng đợi, KHÔNG tính lần thử.
  * - content_violation: cần bot điều phối sửa prompt → blocked (gọi requeue sau khi sửa).
+ * - unavailable: đầu vào không còn (video gốc bị xoá / riêng tư) — thử lại vô ích → failed ngay.
  */
-export type FailKind = "transient" | "stuck" | "bad_output" | "account_limit" | "content_violation";
+export type FailKind = "transient" | "stuck" | "bad_output" | "account_limit" | "content_violation" | "unavailable";
 
 export interface DistTask {
   taskId: string;
@@ -278,6 +279,7 @@ export class TaskStore {
     task.error = `${kind}: ${error}`;
     if (kind === "content_violation") task.status = "blocked";
     else if (kind === "account_limit") task.status = "pending";
+    else if (kind === "unavailable") task.status = "failed";
     else {
       task.attempts++;
       task.status = task.attempts >= task.maxAttempts ? "failed" : "pending";

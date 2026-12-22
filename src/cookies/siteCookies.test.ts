@@ -93,3 +93,20 @@ test("cookieFailureSite: chỉ link FB/YouTube + câu lỗi đăng nhập", () =
   assert.equal(m.cookieFailureSite("https://www.tiktok.com/@a/video/1", "login required"), null);
   assert.equal(m.siteOfLink("https://fb.watch/abc"), "facebook");
 });
+
+test("videoUnavailableReason: video bị xoá / riêng tư → không phải lỗi cookies", () => {
+  const yt = "https://www.youtube.com/watch?v=MzX73vBgjKY";
+  // Câu trả lời thật: lần không cookie bị "Sign in to confirm", lần có cookie ra lỗi bị xoá.
+  const answer =
+    "Mình chưa làm được video recap vì không tải được video gốc. Lần đầu: Sign in to confirm you're not a bot. yt-dlp báo lỗi:\n" +
+    "ERROR: [youtube] MzX73vBgjKY: Video unavailable. This video has been removed by the uploader\n- Người đăng đã xoá video này.";
+  assert.match(m.videoUnavailableReason(answer) ?? "", /removed by the uploader/);
+  assert.equal(m.cookieFailureSite(yt, answer), null);
+  assert.equal(m.videoUnavailableReason("VIDEO_UNAVAILABLE: người đăng đã xoá video\nERROR: ..."), "người đăng đã xoá video");
+  assert.ok(m.videoUnavailableReason("ERROR: [youtube] x: Video unavailable. This video is no longer available because the YouTube account associated with this video has been terminated."));
+  assert.ok(m.videoUnavailableReason("ERROR: [youtube] x: Private video. Sign in if you've been granted access to this video"));
+  // Chặn tạm theo phiên / cần đăng nhập → vẫn là lỗi cookies.
+  assert.equal(m.videoUnavailableReason("ERROR: [youtube] x: Video unavailable. This content isn't available, try again later."), null);
+  assert.equal(m.videoUnavailableReason("ERROR: Sign in to confirm you're not a bot"), null);
+  assert.equal(m.cookieFailureSite(yt, "COOKIES_EXPIRED: youtube\nERROR: Sign in to confirm you're not a bot"), "youtube");
+});

@@ -70,6 +70,7 @@ export function buildRecapPrompt(job: RecapRequest, workDir: string, skillDir: s
     "- Không có phụ đề in sẵn trên hình mà phim có lời thoại/thuyết minh: được chép lời từ âm thanh (Whisper/faster-whisper nếu máy có; cài vào venv trong thư mục làm việc, không cài vào Python hệ thống).",
     "",
     "- Bước tải video thất bại vì cần đăng nhập / cookie hết hạn / YouTube bắt \"Sign in to confirm you're not a bot\" / video chỉ cho người đã đăng nhập: DỪNG NGAY (không tìm cách tải khác), câu trả lời cuối có dòng đầu `COOKIES_EXPIRED: facebook` hoặc `COOKIES_EXPIRED: youtube` rồi dán nguyên câu lỗi của yt-dlp (không in nội dung cookie).",
+    "- Video gốc không còn (yt-dlp báo removed by the uploader / account terminated / video does not exist / private video / no longer available — kể cả khi lần tải không cookie trước đó bị \"Sign in to confirm\"): DỪNG NGAY, không tìm bản khác, câu trả lời cuối có dòng đầu `VIDEO_UNAVAILABLE: <lý do ngắn>` rồi dán nguyên câu lỗi của yt-dlp. KHÔNG ghi COOKIES_EXPIRED.",
     "",
     "Câu trả lời cuối (tiếng Việt, ngắn — bot gửi nguyên văn cho người dùng): tên phim, độ dài video recap, ngôi kể (thứ nhất / thứ ba + lý do ngắn), giọng, tốc độ, nhạc đã chọn (kèm dòng ghi nguồn nhạc nếu cần), tóm tắt 2–3 câu, các lưu ý. Không dán đường dẫn nội bộ ngoài video thành phẩm.",
   ].join("\n");

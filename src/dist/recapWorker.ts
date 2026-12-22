@@ -15,6 +15,8 @@
  *   file cookies đã hết hạn. Cookies Facebook / YouTube CỦA MÁY NÀY hết phiên (yt-dlp vẫn báo cần đăng nhập) → KHÔNG báo lỗi: giữ việc (heartbeat giữ lease), báo admin 1 lần (onCookiesNeeded — bot cookies của worker),
  *   đợi tới khi file cookies được thay (gửi qua bot cookies / chép tay) rồi chạy lại recap từ đầu (lượt Claude mới).
  *   Worker bị dừng trong lúc đợi → trả việc về hàng đợi (không tính lần thử) cho máy khác làm.
+ * - Video gốc đã bị xoá / riêng tư / kênh bị khoá (videoUnavailableReason) → báo "unavailable" ngay: không đợi cookies,
+ *   bot điều phối đánh failed luôn (không giao máy khác thử lại) và báo lỗi vào nhóm.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -27,7 +29,7 @@ import type { FailKind } from "./taskStore";
 import type { WorkerInfo } from "./workers";
 import { RECAP_KIND, RECAP_PROVIDER, type RecapTaskPayload } from "./recapCoordinator";
 import { RecapNoOutputError, recapSkillDir, runRecap, type RecapLang, type RecapRunResult } from "../recap/runRecap";
-import { cookieFailureSite, cookieFilesEnv, cookiesPath, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
+import { cookieFailureSite, videoUnavailableReason, cookieFilesEnv, cookiesPath, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
 
 const execFileAsync = promisify(execFile);
 
@@ -96,6 +98,8 @@ interface LeasedTask {
 class CancelledError extends Error {}
 /** Worker dừng khi đang đợi cookies → trả việc về hàng đợi (không tính lần thử). */
 class CookieWaitAbortedError extends Error {}
+/** Video gốc đã bị xoá / riêng tư — báo lỗi "unavailable" (không thử lại, không đợi cookies). */
+class VideoUnavailableError extends Error {}
 
 /** payload từ bot điều phối → RecapTaskPayload (sai → ném lỗi). */
 export function parseRecapPayload(v: unknown): RecapTaskPayload {
@@ -292,7 +296,7 @@ export class RecapWorker {
       }
       const { ClaudeCliLimitError } = await import("../claude/cli").catch(() => ({ ClaudeCliLimitError: null }));
       const limit = ClaudeCliLimitError !== null && err instanceof ClaudeCliLimitError;
-      const kind: FailKind = limit ? "account_limit" : "transient";
+      const kind: FailKind = limit ? "account_limit" : err instanceof VideoUnavailableError ? "unavailable" : "transient";
       if (limit) {
         this.pausedUntil = Date.now() + this.limitPauseMs;
         this.log(`Claude hết lượt — trả việc về hàng đợi, tạm dừng nhận việc tới ${new Date(this.pausedUntil).toLocaleTimeString()}.`);
@@ -336,6 +340,8 @@ export class RecapWorker {
         return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), ...(env ? { env } : {}) });
       } catch (err) {
         if (this.current?.cancelled) throw new CancelledError("bị dừng");
+        const gone = err instanceof RecapNoOutputError ? videoUnavailableReason(err.answer) : null;
+        if (gone) throw new VideoUnavailableError(`video gốc không còn tải được: ${gone}`);
         const failSite = err instanceof RecapNoOutputError ? cookies.failureSite(payload.link, err.answer) : null;
         if (!failSite) throw err;
         await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập", step);

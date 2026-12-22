@@ -50,7 +50,7 @@ export interface CoordinatorApiOptions {
   claudeBroker?: ClaudeTokenBroker;
 }
 
-const FAIL_KINDS: FailKind[] = ["transient", "stuck", "bad_output", "account_limit", "content_violation"];
+const FAIL_KINDS: FailKind[] = ["transient", "stuck", "bad_output", "account_limit", "content_violation", "unavailable"];
 const RESULT_EXTS = new Set(["mp4", "webm", "mov", "mkv"]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/;
 const MAX_JSON_BYTES = 1024 * 1024;

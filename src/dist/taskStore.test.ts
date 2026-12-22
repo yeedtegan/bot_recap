@@ -132,6 +132,12 @@ test("fail theo loại: transient tính lần thử, account_limit không tính,
     assert.deepEqual(s.store.get("b")?.payload, { prompt: "đã sửa" });
     assert.equal(await s.store.requeue("a"), true);
     assert.equal(s.store.get("a")?.attempts, 0);
+
+    // unavailable (video gốc bị xoá): failed ngay, không thử lại dù còn lượt.
+    const lc = (await s.store.lease("w1", ["comfyui"]))!;
+    await s.store.fail(lc.task.taskId, lc.leaseToken, "unavailable", "video bị xoá");
+    assert.equal(s.store.get(lc.task.taskId)?.status, "failed");
+    assert.equal(s.store.get(lc.task.taskId)?.attempts, 0);
   } finally {
     await s.cleanup();
   }

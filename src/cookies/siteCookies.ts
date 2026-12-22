@@ -299,12 +299,30 @@ const COOKIE_ERROR_RE =
   /COOKIES_EXPIRED|sign in to confirm|not a bot|cookies? (are|is) no longer valid|cookies?[^\n]{0,40}(expired|hết hạn|hết phiên|invalid|không hợp lệ)|login required|log ?in required|requires? (login|authentication)|only available for registered users|use --cookies|cần đăng nhập|phải đăng nhập/i;
 
 /**
+ * Video gốc không còn tải được với BẤT KỲ cookies nào: người đăng xoá, kênh bị khoá, video riêng tư, không tồn tại.
+ * Dòng "VIDEO_UNAVAILABLE: <lý do>" (prompt yêu cầu Claude ghi) hoặc câu lỗi yt-dlp tương ứng.
+ * Không gồm "content isn't available" (YouTube chặn tạm theo phiên / Facebook cần đăng nhập) — cái đó vẫn là lỗi cookies.
+ */
+const VIDEO_GONE_RE =
+  /VIDEO_UNAVAILABLE|removed by the (uploader|user)|video has been removed|account associated with this video has been terminated|this video (does not|doesn't) exist|video is no longer available|this video is private|^\s*(ERROR: .*)?private video\b/im;
+
+/** Câu lỗi cho thấy video gốc đã bị xoá / không còn → trả về dòng lý do (để báo người dùng); không thì null. */
+export function videoUnavailableReason(text: string): string | null {
+  const m = VIDEO_GONE_RE.exec(text);
+  if (!m) return null;
+  const line = text.slice(text.lastIndexOf("\n", m.index) + 1).split("\n")[0];
+  return line.replace(/^\W*VIDEO_UNAVAILABLE:\s*/, "").trim().slice(0, 300) || m[0];
+}
+
+/**
  * Lỗi recap (thông báo lỗi + câu trả lời Claude) do cookies hết phiên của site nào? Chỉ Facebook / YouTube.
  * Dòng "COOKIES_EXPIRED: <site>" (prompt yêu cầu Claude ghi) ưu tiên; không thì nhận theo câu lỗi yt-dlp.
+ * Video đã bị xoá / không còn → KHÔNG phải lỗi cookies (cookies mới cũng không tải được), kể cả khi lần thử không cookie
+ * trước đó bị "Sign in to confirm".
  */
 export function cookieFailureSite(link: string, text: string): CookieSite | null {
   const site = siteOfLink(link);
-  if (!site) return null;
+  if (!site || videoUnavailableReason(text)) return null;
   return COOKIE_ERROR_RE.test(text) ? site : null;
 }
 
