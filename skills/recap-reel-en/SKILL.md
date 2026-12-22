@@ -52,8 +52,13 @@ Tên phim, độ dài, thể loại, mạch chính, phim đã hết hay còn ph�
 
 ## 4. Kịch bản tiếng Anh
 
-Đọc `references/script-en.md` rồi viết `$W/script-en.json`: tự xác định tên phim + số tập, tự chọn độ dài recap
+Đọc `references/script-en.md` rồi viết `$W/script-en.json`: tự xác định tên phim + số tập, ngôi kể (thứ nhất / thứ ba), tự chọn độ dài recap
 (số đoạn theo độ dài), có bộ câu nhận diện FilmFever (mở đầu / giữa / kết — references). Chỉ kể điều có trong phim.
+Hình phải khớp lời: mỗi câu kể 1 cảnh (`src` dạng mảng khi đoạn có nhiều cảnh), rồi soát bằng `scenes.cjs` TRƯỚC khi dựng
+(mục "Chọn cảnh" trong references):
+```bash
+node "$SK/scripts/scenes.cjs" --script "$W/script-en.json" --src ~/Downloads/reel-<id>.mp4 --out "$W/scenes"   # Read scenes-NN.jpg + scenes.txt
+```
 Nghĩ một tiêu đề 2 dòng IN HOA, ngắn, gây tò mò (mỗi dòng ≤ 26 ký tự), ví dụ
 `2,000 YEARS BACK|TO SAVE THE FIRST EMPEROR`.
 
@@ -74,15 +79,28 @@ node "$SK/scripts/build.cjs" --script "$W/script-en.json" --src ~/Downloads/reel
 - Tuỳ chỉnh bằng biến môi trường: `TTS_SPEED=1.15` (chậm hơn), `TTS_URL=edge:en-US-AndrewNeural`
   (giọng khác: `edge-tts --list-voices | grep en-`), `MUSIC_VOLUME=1.4` (nhạc to hơn) / `0.7` (nhỏ hơn),
   `SOURCE_VOLUME=0.06` (nghe nhẹ tiếng nền phim).
-- Tham số: `--music none`, `--crop x,y,w,h` (phần khung hình giữ lại, mặc định `.125,0,.75,.8`: bỏ hai mép và
-  dải phụ đề gốc ở đáy; phụ đề nằm cao hơn thì giảm h), `--only N` để dựng lại một đoạn.
+- Tham số: `--music none`, `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
+  `--delogo x,y,w,h[;…]` (xoá logo), `--only N` để dựng lại một đoạn.
+- **Phim ngang hay dọc** (`build.cjs` tự nhận theo khung gốc):
+  - Ngang: mặc định `--crop .125,0,.75,.8` (bỏ hai mép và dải phụ đề gốc ở đáy); phụ đề nằm cao hơn thì giảm h.
+  - Dọc (9:16, reel / phim ngắn quay dọc): KHÔNG có dòng tiêu đề phía trên (`--title` bị bỏ qua); giữ TRỌN khung, phủ
+    kín chiều ngang (full hai bên, phim 9:16 = full màn hình); phụ đề lời dẫn đè lên phần dưới khung (~80% chiều cao); có `--blur` thì phụ đề lời dẫn đặt ĐÈ đúng lên dải
+    phụ đề gốc (che luôn chữ gốc, màn hình chỉ còn 1 dải chữ).
+    Phụ đề gốc của phim dọc thường nằm GIỮA khung (~60–75% chiều cao) → BẮT BUỘC làm mờ nó bằng `--blur x,y,w,h`
+    (tỉ lệ khung gốc), lấy đúng dải đã dùng cho `subs.sh` ở bước 2 — vùng `subs.sh` `"iw*W:ih*H:iw*X:ih*Y"` → `--blur X,Y,W,H`
+    (nới thêm ~0.01 mỗi phía). Vd phụ đề ở 63–71% chiều cao: `--blur 0.1,0.63,0.8,0.08`. Kiểm bằng 1 khung hình: chữ gốc đã mờ.
+- **Xoá logo / watermark** (`--delogo x,y,w,h`, nhiều vùng: ngăn bằng `;` hoặc lặp tham số): CHỈ dùng khi người dùng yêu cầu
+  ("bỏ logo", "xoá watermark"…) — mặc định không xoá. Xác định vùng: xem 3–4 khung hình ở các thời điểm khác nhau
+  (`ffmpeg -ss <giây> -i <phim> -frames:v 1 f.jpg`, Read), logo là hình / chữ đứng yên ở cùng chỗ (thường ở góc); đo theo
+  tỉ lệ khung gốc, nới ~0.01 mỗi phía. Vd logo tròn góc trên trái phim dọc: `--delogo 0.01,0.225,0.17,0.095`. Dựng xong
+  Read 1 khung hình kiểm: logo đã mất, không còn vệt lạ. Logo to / nằm đè lên mặt người thì báo người dùng (xoá sẽ để lại vệt nhoè).
 - Giọng và đoạn đã dựng được lưu đệm trong `--work`: sửa lời một đoạn rồi chạy lại cùng lệnh, chỉ đoạn đó gọi lại TTS.
 - edge-tts lỗi (mất mạng, dịch vụ đóng kết nối): chờ một lúc chạy lại; không tự đổi sang giọng khác mà không báo.
 
 ## 7. Kiểm tra trước khi giao
 
 ```bash
-bash "$SK/scripts/sheet.sh" "$W/build"     # Read $W/build/sheet.jpg: cảnh khớp lời kể, tiêu đề không tràn
+bash "$SK/scripts/sheet.sh" "$W/build"     # Read $W/build/sheet.jpg: bố cục, tiêu đề không tràn (cảnh đã soát bằng scenes.cjs)
 ffmpeg -nostats -i out.mp4 -af ebur128 -f null - 2>&1 | grep -E '^\s+I:' | tail -1   # ≈ -14 LUFS
 ```
 
@@ -101,7 +119,8 @@ Cần sửa / dựng lại sau đó → làm lại từ đầu (tải lại phim
 ## 8. Giao cho người dùng
 
 - Đường dẫn file, độ dài, giọng, tốc độ, nhạc đã chọn (kèm 1 câu lý do).
-- Ghi nguồn nhạc theo `references/music.md` (Kevin MacLeod CC BY 4.0), hoặc cảnh báo Content ID nếu dùng `Time_Back`.
+- Ghi nguồn nhạc theo `references/music.md` (bảng bổ sung: Kevin MacLeod CC BY 4.0), hoặc cảnh báo Content ID nếu dùng
+  bài trong danh sách chính (nhạc thương mại).
 - Nhắc ngắn: cảnh phim thuộc hãng gốc (trang reel thường là bên đăng lại); đăng recap có thể bị gỡ/khiếu nại;
   không đưa lên snapshort.tv khi chưa có quyền.
 - Không bắt chước giọng của một người thật (YouTuber, diễn viên).

@@ -2,13 +2,23 @@
 // Builds a vertical (9:16) recap video from a script: narration (TTS) + clips from the source video
 // + caption PNGs + background music. See ../SKILL.md.
 //
+// script.json: [{ "src": "02:04" | ["02:04", "02:31"], "text": "...", "rate"?: n }] — src dạng mảng = mỗi câu 1 cảnh.
 // node build.cjs --script script.json --src film.mp4 --out recap.mp4 \
 //   [--title "DÒNG 1|DÒNG 2"] [--music file.mp3|none] [--work dir] [--only N]
-//   [--crop x,y,w,h]   fractions of the source frame shown in the middle (default .125,0,.75,.8:
+//   [--delogo x,y,w,h[;x,y,w,h…]]  fractions of the source frame: logos / watermarks to erase (ffmpeg delogo — filled from
+//                      the surrounding pixels, no visible box). Several regions: separate with ";" or repeat --delogo.
+//                      Off unless given.
+//   [--blur x,y,w,h]   fractions of the source frame to blur out (burned-in subtitles in the MIDDLE of the frame, typical
+//                      of vertical reels) — keeps the whole picture instead of cropping it away. Same band as subs.sh.
+//   Vertical source (9:16): default crop 0,0,1,1 (whole frame), NO title (--title ignored), the frame fills the full width
+//   (9:16 = full screen), captions over the lower part of the picture — or exactly over the --blur band (the burned-in
+//   subtitles), so the new captions cover the old ones; horizontal source: as below.
+//   [--crop x,y,w,h]   fractions of the source frame shown in the middle (horizontal default .125,0,.75,.8:
 //                      centre 3/4 of the width, top 80% so burned-in subtitles are cut off)
 // Env: TTS_URL (default http://207.148.72.198:8000, "linh" = macOS voice Linh (Linux: edge-tts vi-VN-HoaiMyNeural),
 // "edge:en-US-AvaNeural" = Microsoft voice via edge-tts), TTS_VOICE
-// (default "Ngọc Huyền"), TTS_SPEED (default 1.15), MUSIC_VOLUME (default 0.24),
+// (default "Ngọc Huyền"), TTS_SPEED (default 1.15), MUSIC_LUFS (default -33: every music track is gain-matched to this
+// loudness under the voice — same level Interloper had at the old fixed volume 0.24), MUSIC_VOLUME (extra multiplier, default 1),
 // SOURCE_VOLUME (default 0: the source's dialogue is not heard)
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -27,10 +37,17 @@ if (!SCRIPT || !SRC || !OUT) {
 	process.exit(2);
 }
 const TITLE = arg('title', '').split('|').filter(Boolean);
-const MUSIC = arg('music', path.join(__dirname, '..', 'assets', 'Interloper.mp3'));
+const MUSIC = arg('music', path.join(__dirname, '..', 'assets', 'music', 'Interloper.mp3'));
 const WORK = path.resolve(arg('work', path.join(path.dirname(path.resolve(OUT)), '.recap-work-' + path.basename(OUT, '.mp4'))));
 const only = arg('only') !== undefined ? Number(arg('only')) : null;
-const [cx, cy, cw, ch] = arg('crop', '.125,0,.75,.8').split(',').map(Number);
+const CROP_ARG = arg('crop');
+const BLUR_ARG = arg('blur');
+/** Mọi vùng --delogo (lặp tham số hoặc ngăn bằng ";"), toạ độ tỉ lệ khung gốc. */
+const DELOGO = process.argv
+	.flatMap((a, i) => (a === '--delogo' ? [process.argv[i + 1] ?? ''] : []))
+	.flatMap((v) => v.split(';'))
+	.map((v) => v.split(',').map(Number))
+	.filter((r) => r.length === 4 && r.every(Number.isFinite) && r[2] > 0 && r[3] > 0);
 
 const TTS_URL = (process.env.TTS_URL ?? 'http://207.148.72.198:8000').replace(/\/$/, '');
 /** "linh" = macOS voice (say). Not on macOS (Linux VPS) → Microsoft vi-VN-HoaiMyNeural through edge-tts instead. */
@@ -42,7 +59,8 @@ if (WANT_LINH && !USE_LINH) console.error('TTS_URL=linh needs macOS — using ed
 const EDGE_TTS = path.join(process.env.HOME, '.local/bin/edge-tts');
 const TTS_VOICE = EDGE_VOICE ?? process.env.TTS_VOICE ?? 'Ngọc Huyền';
 const TTS_SPEED = Number(process.env.TTS_SPEED ?? 1.15);
-const MUSIC_VOLUME = Number(process.env.MUSIC_VOLUME ?? 0.24);
+const MUSIC_VOLUME = Number(process.env.MUSIC_VOLUME ?? 1);
+const MUSIC_LUFS = Number(process.env.MUSIC_LUFS ?? -33);
 /** The source's own sound (dialogue, dub, music): off by default so only the narration and music are heard */
 const SOURCE_VOLUME = Number(process.env.SOURCE_VOLUME ?? 0);
 
@@ -51,6 +69,7 @@ const segs = JSON.parse(fs.readFileSync(SCRIPT, 'utf8'));
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const sec = (t) => String(t).split(':').reduce((a, b) => a * 60 + Number(b), 0);
+const fmt = (x) => `${String(Math.floor(x / 60)).padStart(2, '0')}:${(x % 60).toFixed(0).padStart(2, '0')}`;
 const probe = (f, what) =>
 	execFileSync('ffprobe', ['-v', 'error', ...what, '-of', 'csv=p=0', f]).toString().trim();
 const dur = (f) => Number(probe(f, ['-show_entries', 'format=duration']));
@@ -98,6 +117,19 @@ function textSvg(lines, { size, fill, stroke = 10, lineH = 1.25, width = 1080, h
 }
 
 /** Caption chunks: split at phrase breaks (incl. "…"), at most 9 words each */
+/**
+ * Cảnh của 1 đoạn: `src` là 1 mốc ("02:04") hoặc mảng mốc (["02:04", "05:31"] — mỗi câu kể 1 cảnh). Chia thời lượng đọc
+ * `total` cho các cảnh: số câu = số mốc → theo độ dài từng câu (câu k ↔ mốc k); không thì chia đều.
+ */
+function shots(s, total) {
+	const srcs = (Array.isArray(s.src) ? s.src : [s.src]).filter((x) => x !== undefined && x !== null && String(x).trim() !== '');
+	if (!srcs.length) throw new Error(`đoạn thiếu src: ${String(s.text).slice(0, 60)}`);
+	const sentences = String(s.text).split(/(?<=[.?!…])\s+/).filter((x) => x.trim());
+	const weight = sentences.length === srcs.length ? sentences.map((x) => x.length + 6) : srcs.map(() => 1);
+	const sum = weight.reduce((a, b) => a + b, 0);
+	return srcs.map((src, k) => ({ at: sec(src), d: (total * weight[k]) / sum }));
+}
+
 function chunks(text) {
 	const out = [];
 	for (const phrase of text.split(/(?<=[.,:?!…])\s+/)) {
@@ -152,12 +184,58 @@ function ttsLinh(id, s, voice) {
 }
 
 (async () => {
-	const [sw, sh] = probe(SRC, ['-select_streams', 'v:0', '-show_entries', 'stream=width,height']).split(',').map(Number);
+	// Kích thước khung SAU khi ffmpeg tự xoay (video quay điện thoại có rotation 90 → đổi chiều).
+	let [sw, sh] = probe(SRC, ['-select_streams', 'v:0', '-show_entries', 'stream=width,height']).split(',').map(Number);
+	const rot = Math.abs(Number(probe(SRC, ['-select_streams', 'v:0', '-show_entries', 'stream_side_data=rotation']).split(/\s+/)[0] || 0)) % 180;
+	if (rot === 90) [sw, sh] = [sh, sw];
+	const PORTRAIT = sh > sw;
 	const hasAudio = probe(SRC, ['-select_streams', 'a', '-show_entries', 'stream=index']) !== '';
-	const crop = [cw * sw, ch * sh, cx * sw, cy * sh].map((v) => Math.round(v / 2) * 2);
-	const fgH = Math.round((1080 * crop[1]) / crop[0] / 2) * 2;
-	const fgY = Math.max(470, Math.round((1920 - fgH) / 2 - 60));
-	const capY = Math.min(1700, fgY + fgH + 50);
+	const [cx, cy, cw, ch] = (CROP_ARG ?? (PORTRAIT ? '0,0,1,1' : '.125,0,.75,.8')).split(',').map(Number);
+	const even = (v) => Math.max(2, Math.round(v / 2) * 2); // kích thước
+	const at = (v) => Math.max(0, Math.round(v / 2) * 2); // toạ độ
+	const crop = [even(cw * sw), even(ch * sh), at(cx * sw), at(cy * sh)];
+	crop[2] = Math.min(crop[2], sw - crop[0]);
+	crop[3] = Math.min(crop[3], sh - crop[1]);
+	// Dải làm mờ (phụ đề gốc), toạ độ trên khung gốc.
+	const blur = BLUR_ARG ? BLUR_ARG.split(',').map(Number) : null;
+	// delogo: vùng phải nằm trong khung, cách mép ≥ 1 px (yêu cầu của ffmpeg).
+	const delogoPx = DELOGO.map(([x, y, w, h]) => {
+		const px = Math.min(Math.max(1, Math.round(x * sw)), sw - 4);
+		const py = Math.min(Math.max(1, Math.round(y * sh)), sh - 4);
+		return [px, py, Math.max(2, Math.min(Math.round(w * sw), sw - 1 - px)), Math.max(2, Math.min(Math.round(h * sh), sh - 1 - py))];
+	});
+	const delogoF = delogoPx.map(([x, y, w, h]) => `,delogo=x=${x}:y=${y}:w=${w}:h=${h}`).join('');
+	const blurPx = blur ? [even(blur[2] * sw), even(blur[3] * sh), at(blur[0] * sw), at(blur[1] * sh)] : null;
+	// Bố cục 1080×1920. Ngang: tiêu đề trên, khung phim rộng 1080 ở giữa. Dọc: KHÔNG có tiêu đề — khung phim phủ kín chiều
+	// ngang (full hai bên; 9:16 = full màn hình), phụ đề lời kể (chữ viền đen) đè lên phần dưới khung.
+	let fgW, fgH, fgX, fgY, titleY, capY;
+	if (PORTRAIT) {
+		fgW = 1080;
+		fgH = even((1080 * crop[1]) / crop[0]);
+		if (fgH > 1920) {
+			// Khung cao hơn 9:16 (hiếm): vừa chiều cao, giữ tỉ lệ.
+			fgW = even((1920 * crop[0]) / crop[1]);
+			fgH = 1920;
+		}
+		fgX = Math.round((1080 - fgW) / 2);
+		fgY = Math.round((1920 - fgH) / 2);
+		titleY = -1; // không có tiêu đề
+		capY = 1540;
+		// Có --blur (dải phụ đề gốc): đặt phụ đề lời kể ĐÈ đúng lên dải đó — tâm dòng chữ đầu (~y 50 trong ảnh phụ đề) trùng
+		// tâm dải; lớp mờ bên dưới che phần chữ gốc dài hơn chữ mới.
+		if (blurPx) {
+			const bandMid = fgY + ((blurPx[3] + blurPx[1] / 2 - crop[3]) * fgH) / crop[1];
+			capY = Math.round(Math.min(1700, Math.max(700, bandMid - 50)));
+		}
+	} else {
+		fgW = 1080;
+		fgH = even((1080 * crop[1]) / crop[0]);
+		fgX = 0;
+		fgY = Math.max(470, Math.round((1920 - fgH) / 2 - 60));
+		titleY = Math.max(60, fgY - 300);
+		capY = Math.min(1700, fgY + fgH + 50);
+	}
+	console.log(`khung gốc ${sw}x${sh} (${PORTRAIT ? 'dọc, không tiêu đề' : 'ngang'}), crop ${crop.join(':')}${blurPx ? `, làm mờ ${blurPx.join(':')}` : ''}${delogoPx.length ? `, xoá logo ${delogoPx.map((r) => r.join(':')).join(' ')}` : ''} → ${fgW}x${fgH} tại y=${fgY}`);
 
 	const title = path.join(WORK, 'title.png');
 	const titleSize = Math.min(78, Math.floor(1000 / (0.7 * Math.max(1, ...TITLE.map((l) => l.length)))));
@@ -193,25 +271,43 @@ function ttsLinh(id, s, voice) {
 			t += d;
 		}
 
-		const args = ['-y', '-v', 'error', '-ss', String(sec(s.src)), '-t', total.toFixed(3), '-i', SRC, '-i', title];
+		// Mỗi cảnh 1 input (cắt -ss/-t từ phim gốc), nối lại; tpad giữ khung cuối nếu cảnh hụt (cuối phim).
+		const sh = shots(s, total);
+		const useSrcAudio = hasAudio && SOURCE_VOLUME > 0;
+		const args = ['-y', '-v', 'error'];
+		for (const x of sh) args.push('-ss', x.at.toFixed(3), '-t', (x.d + 0.05).toFixed(3), '-i', SRC);
+		const n = sh.length;
+		args.push('-i', title);
 		for (const c of caps) args.push('-i', c.f);
 		args.push('-i', voice);
-		const vIdx = 2 + caps.length;
+		const tIdx = n;
+		const vIdx = n + 1 + caps.length;
+		const join =
+			n === 1
+				? `[0:v]setpts=PTS-STARTPTS[cv];` + (useSrcAudio ? `[0:a]asetpts=PTS-STARTPTS[ca];` : '')
+				: sh.map((_, k) => `[${k}:v]setpts=PTS-STARTPTS,trim=duration=${sh[k].d.toFixed(3)},setpts=PTS-STARTPTS${useSrcAudio ? `[s${k}v];[${k}:a]atrim=duration=${sh[k].d.toFixed(3)},asetpts=PTS-STARTPTS[s${k}a]` : `[s${k}v]`};`).join('') +
+					sh.map((_, k) => `[s${k}v]` + (useSrcAudio ? `[s${k}a]` : '')).join('') +
+					`concat=n=${n}:v=1:a=${useSrcAudio ? 1 : 0}[cv]${useSrcAudio ? '[ca]' : ''};`;
 		let fc =
-			`[0:v]fps=30,split[a][b];` +
+			join +
+			`[cv]fps=30,tpad=stop_mode=clone:stop=-1${delogoF},split[a][b];` +
 			`[a]scale=-2:480,crop=270:480,boxblur=12:2,scale=1080:1920,eq=brightness=-0.22,setsar=1[bg];` +
-			`[b]crop=${crop.join(':')},scale=1080:${fgH},setsar=1[fg];` +
-			`[bg][fg]overlay=0:${fgY}[v0];[v0][1:v]overlay=0:${Math.max(60, fgY - 300)}[v1]`;
+			(blurPx
+				? `[b]split[b0][b1];[b1]crop=${blurPx.join(':')},boxblur=24:4[bz];[b0][bz]overlay=${blurPx[2]}:${blurPx[3]}[bb];[bb]`
+				: `[b]`) +
+			`crop=${crop.join(':')},scale=${fgW}:${fgH},setsar=1[fg];` +
+			`[bg][fg]overlay=${fgX}:${fgY}[v0];` +
+			(titleY < 0 ? `[v0]null[v1]` : `[v0][${tIdx}:v]overlay=0:${titleY}[v1]`);
 		caps.forEach((c, k) => {
-			fc += `;[v${k + 1}][${k + 2}:v]overlay=0:${capY}:enable='between(t,${c.a.toFixed(3)},${c.b.toFixed(3)})'[v${k + 2}]`;
+			fc += `;[v${k + 1}][${tIdx + 1 + k}:v]overlay=0:${capY}:enable='between(t,${c.a.toFixed(3)},${c.b.toFixed(3)})'[v${k + 2}]`;
 		});
-		fc += hasAudio && SOURCE_VOLUME > 0
-			? `;[0:a]volume=${SOURCE_VOLUME}[oa];[${vIdx}:a]aresample=48000,apad[na];[oa][na]amix=inputs=2:duration=first:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[aout]`
+		fc += useSrcAudio
+			? `;[ca]volume=${SOURCE_VOLUME}[oa];[${vIdx}:a]aresample=48000,apad[na];[oa][na]amix=inputs=2:duration=first:normalize=0,aformat=sample_rates=48000:channel_layouts=stereo[aout]`
 			: `;[${vIdx}:a]aresample=48000,apad,aformat=sample_rates=48000:channel_layouts=stereo[aout]`;
 		args.push('-filter_complex', fc, '-map', `[v${caps.length + 1}]`, '-map', '[aout]', '-t', total.toFixed(3),
 			'-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30', '-c:a', 'aac', '-b:a', '160k', part);
 		execFileSync('ffmpeg', args);
-		console.log(id, total.toFixed(1) + 's', s.src);
+		console.log(id, total.toFixed(1) + 's', sh.map((x) => `${fmt(x.at)}(${x.d.toFixed(1)}s)`).join(' + '));
 	}
 	if (only !== null) return;
 
@@ -221,12 +317,21 @@ function ttsLinh(id, s, voice) {
 	execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', joined]);
 	const len = dur(joined);
 	const music = MUSIC === 'none' ? MUSIC : musicFromFirstSound(MUSIC);
+	// Cân nhạc về MUSIC_LUFS: bài nào cũng nằm cùng một mức dưới giọng đọc (các bài chênh nhau tới ~14 dB).
+	let musicGain = 1;
+	if (MUSIC !== 'none') {
+		const log = require('node:child_process').spawnSync('ffmpeg', ['-nostats', '-i', music, '-af', 'ebur128', '-f', 'null', '-']).stderr.toString();
+		const m = [...String(log).matchAll(/I:\s+(-?[\d.]+) LUFS/g)].pop();
+		const lufs = m ? Number(m[1]) : -14;
+		musicGain = MUSIC_VOLUME * Math.pow(10, (MUSIC_LUFS - lufs) / 20);
+		console.log('music', path.basename(MUSIC), lufs + ' LUFS', 'gain ' + musicGain.toFixed(3));
+	}
 	const norm = 'loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000';
 	const mix =
 		MUSIC === 'none'
 			? ['-i', joined, '-af', norm, '-map', '0:v', '-map', '0:a']
 			: ['-i', joined, '-stream_loop', '-1', '-i', music, '-filter_complex',
-				`[1:a]atrim=0:${len},asetpts=N/SR/TB,volume=${MUSIC_VOLUME},afade=t=in:d=0.3,afade=t=out:st=${(len - 3).toFixed(2)}:d=3,aresample=48000[m];` +
+				`[1:a]atrim=0:${len},asetpts=N/SR/TB,volume=${musicGain.toFixed(4)},afade=t=in:d=0.3,afade=t=out:st=${Math.max(0, len - 3).toFixed(2)}:d=${Math.min(3, len).toFixed(2)},aresample=48000[m];` +
 					`[0:a][m]amix=inputs=2:duration=first:normalize=0,${norm}[a]`, '-map', '0:v', '-map', '[a]'];
 	execFileSync('ffmpeg', ['-y', '-v', 'error', ...mix, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', OUT]);
 	console.log('OUT', OUT, len.toFixed(1) + 's', 'work:', WORK);

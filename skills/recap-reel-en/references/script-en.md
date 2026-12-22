@@ -1,7 +1,8 @@
 # Viết kịch bản recap tiếng Anh
 
 Mục tiêu: người xem không lướt qua trong 3 giây đầu và xem đến hết. Lối kể của các kênh movie recap
-tiếng Anh: kể liền mạch như đọc truyện, ngôi thứ ba, thì hiện tại, câu ngắn, chen vài câu bình luận.
+tiếng Anh: kể liền mạch như đọc truyện, thì hiện tại, câu ngắn, chen vài câu bình luận. Ngôi kể (thứ nhất / thứ ba)
+tự chọn theo phim — mục "Ngôi kể".
 Học lối kể, không chép câu chữ hay bắt chước giọng của một kênh/người cụ thể.
 
 ## Tên phim và số tập (tự xác định trước khi viết)
@@ -14,6 +15,27 @@ Nguồn theo thứ tự: tiêu đề video (dòng `INFO` của `download.sh`) �
   (vd "Xuyên Không Làm Đệ Nhất Phá Gia Chi Tử" → "Transmigrated as the Capital's No. 1 Prodigal Son") và ghi rõ trong câu trả
   lời cuối là tên dịch. Không đặt tên mới trông như tên chính thức.
 - Không tìm được tên chắc chắn → KHÔNG bịa: gọi chung ("a gripping short drama about …") và ghi rõ trong câu trả lời cuối.
+
+## Ngôi kể (tự xác định trước khi viết)
+
+Đọc `subs.txt` (+ khung hình) để biết phim gốc được kể thế nào, rồi chọn ngôi cho CẢ video:
+
+- **Ngôi thứ nhất** — phim có lời tự sự của nhân vật chính xuyên suốt: nhân vật tự giới thiệu / kể chuyện mình, độc thoại nội
+  tâm, lời dẫn đọc đè lên cảnh mà nhân vật không mở miệng — lặp lại nhiều lần, không chỉ 1–2 câu. "Tôi / ta / I" trong lời
+  thoại qua lại giữa các nhân vật KHÔNG tính.
+- **Ngôi thứ ba** (mặc định) — mọi trường hợp còn lại, hoặc không chắc.
+
+Kể ngôi thứ nhất:
+- Người kể = nhân vật chính, xưng "I" nhất quán toàn video; gọi người khác theo góc nhìn nhân vật ("my father", "Zhu Yuanzhang").
+- Đoạn ngay sau câu chào FilmFever (đoạn 3) cho người xem biết "I" là ai: "I'm Zhu Xiongying, eldest grandson of the Ming emperor… and I
+  was supposed to die at eight years old."
+- Chỉ kể điều nhân vật chính biết / chứng kiến; cảnh nhân vật không có mặt → gói bằng góc nhìn của nhân vật ("What I didn't
+  know was that, at that very moment…"), không đổi sang ngôi thứ ba giữa chừng.
+- Câu bình luận chen vào là suy nghĩ của nhân vật, không phải lời người dẫn kênh.
+- Câu thương hiệu FilmFever (mở / giữa / kết) GIỮ NGUYÊN VĂN — giọng người dẫn kênh; viết thành đoạn riêng, không ghép
+  chung đoạn với câu "I".
+
+Ghi ngôi đã chọn + lý do 1 câu trong câu trả lời cuối.
 
 ## Độ dài video recap (tự tính cho hợp lý)
 
@@ -44,7 +66,8 @@ Viết thành đoạn riêng trong script.json (đoạn mở/kết có `rate`), 
 | Kết thúc tập (phim còn tập sau / truyện còn bỏ ngỏ) | The fever is still burning! See you in the next episode with FilmFever. |
 | Kết thúc phim (phim đã hết) | Thanks for riding along with FilmFever. See you in the next fever! |
 
-- Chọn câu mở đầu: số tập trong tiêu đề / thông tin phần do người dùng (bot) đưa → phần đầu, phần giữa hay phần cuối; video
+- Câu chào FilmFever là ĐOẠN 2, ngay sau câu gây tò mò mở video (mục "Cấu trúc") — không đứng đầu video.
+- Chọn câu chào: số tập trong tiêu đề / thông tin phần do người dùng (bot) đưa → phần đầu, phần giữa hay phần cuối; video
   có tập 1 mà không biết còn tập sau không → xem diễn biến cuối video: truyện khép lại → "Phim mới", còn bỏ ngỏ → "Tập đầu tiên".
   "Tập cuối" chỉ dùng khi chắc phim kết thúc trong video.
 - Câu kết khớp câu mở: "Phim mới" / "Tập cuối" → "Kết thúc phim"; "Tập đầu tiên" / "Tập tiếp theo" → "Kết thúc tập".
@@ -55,11 +78,12 @@ Viết thành đoạn riêng trong script.json (đoạn mở/kết có `rate`), 
 
 ## Cấu trúc (số đoạn theo độ dài đã chọn)
 
-0. **Opening (đoạn 1):** câu mở FilmFever ở bảng trên — ngắn, 3–5 giây.
-
-1. **Hook (đoạn 2–3, ngay sau câu mở đầu):** nghịch lý/hiểm nguy ngay câu đầu.
-   "Qin Shi Huang was supposed to die at Shaqiu. But that night… a stranger from two thousand years
-   in the future appeared, and pulled him back from death."
+0. **Cold open (đoạn 1 — câu ĐẦU TIÊN của video, trước câu chào):** 1–2 câu, ~5–8 giây: nghịch lý / hiểm nguy của phim.
+   Không chào, không nhắc tên kênh. Vd: "For years, the Ming army couldn't win a single major battle. Then a young man
+   from the future needed just two days to change everything."
+1. **FilmFever greeting (đoạn 2):** câu mở ở bảng trên, đúng nguyên văn — ngắn, 3–5 giây.
+   Tiếp theo (đoạn 3, tuỳ phim): 1 đoạn đẩy hook sâu hơn trước khi vào setup, vd "Qin Shi Huang was supposed to die at
+   Shaqiu. But that night… a stranger from two thousand years in the future appeared, and pulled him back from death."
 2. **Setup (2–3 đoạn):** ai, ở đâu, luật chơi của phim (cái giá phải trả, đồng hồ đếm ngược).
 3. **Story (phần lớn số đoạn):** theo thứ tự phim, mỗi đoạn một tình tiết. Cứ 4–5 đoạn gài một câu giữ chân:
    "But he has no idea… he is the one being hunted.", "And what he risked his life to carry… wasn't a weapon."
@@ -83,17 +107,28 @@ Viết thành đoạn riêng trong script.json (đoạn mở/kết có `rate`), 
 - Chỉ kể điều có trong phụ đề/khung hình. Được nhấn mạnh, không bịa tình tiết hay kết cục.
 - Video chỉ là một phần: nói rõ còn phần sau, không đoán kết.
 
-## Chọn cảnh (`src`)
+## Chọn cảnh (`src`) — hình phải khớp lời kể
 
-- `src` là mốc mm:ss trong video gốc nơi cảnh khớp lời kể (tìm theo subs.txt). Lấy sớm hơn câu thoại 1–2 giây.
-- Đoạn liền sau không dùng lại cảnh của đoạn trước. Câu trích thoại: đúng cảnh nhân vật nói.
+- `src` là mốc mm:ss trong video gốc nơi cảnh khớp lời kể. Tìm theo `subs.txt`: câu kể dựa vào câu thoại nào thì lấy mốc
+  của câu thoại đó, sớm hơn 1–2 giây. Không ước lượng mốc theo tỉ lệ thời gian, không đoán.
+- **Mỗi câu kể 1 cảnh:** đoạn có nhiều câu kể các sự việc ở những chỗ khác nhau → `src` là MẢNG mốc, mỗi câu 1 mốc theo
+  đúng thứ tự câu (`"src": ["12:04", "12:31", "13:10"]` cho đoạn 3 câu). Số mốc = số câu (kết thúc bằng . ? ! …) thì mỗi
+  cảnh dài đúng bằng lúc đọc câu đó; khác số câu thì chia đều. Chỉ dùng 1 mốc khi cả đoạn kể cùng 1 cảnh liên tục.
+- Cảnh khớp = đúng nhân vật đang được nhắc, đúng hành động / sự kiện đang kể, đúng thời điểm (trước / sau cú lật).
+  Câu trích thoại: đúng cảnh nhân vật nói. Câu FilmFever / bình luận chung: cảnh đẹp, rõ mặt nhân vật chính.
+- Tránh cảnh chuyển tiếp (màn đen, mờ, chữ chạy, logo) và cảnh trùng với đoạn liền trước.
+- **Soát trước khi dựng (bắt buộc):** `node "$SK/scripts/scenes.cjs" --script "$W/script-en.json" --src <phim gốc> --out "$W/scenes"`
+  → Read từng `scenes-NN.jpg`, đối chiếu nhãn `#đoạn.cảnh` với câu kể trong `scenes.txt`. Cảnh không khớp → tìm lại mốc
+  trong `subs.txt`, sửa `src`, chạy lại `scenes.cjs` tới khi khớp hết rồi mới dựng.
 
 ## Định dạng script.json
 
 ```json
 [
-  { "src": "00:00", "rate": 1, "text": "Hook…" },
-  { "src": "02:04", "text": "Normal narration." }
+  { "src": "12:30", "rate": 1, "text": "Cold open hook…" },
+  { "src": "00:05", "rate": 1, "text": "FilmFever here! Today's fever is called …" },
+  { "src": "02:04", "text": "Narration over one continuous scene." },
+  { "src": ["05:10", "05:42", "06:15"], "text": "Sentence one, first scene. Sentence two, second scene. Sentence three, third scene." }
 ]
 ```
 

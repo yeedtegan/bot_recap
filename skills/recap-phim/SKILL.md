@@ -51,14 +51,22 @@ Không có phụ đề in sẵn: chỉ dựa vào khung hình (xem nhiều ảnh
 
 ## 4. Kịch bản
 
-Đọc `references/viet-kich-ban.md` rồi viết `<workdir>/script.json`: tự xác định tên phim + số tập, tự chọn độ dài recap
+Đọc `references/viet-kich-ban.md` rồi viết `<workdir>/script.json`: tự xác định tên phim + số tập, ngôi kể (thứ nhất / thứ ba), tự chọn độ dài recap
 (số đoạn theo độ dài), có bộ câu nhận diện FilmFever (mở đầu / giữa / kết — references). Chỉ kể điều có trong phim.
+Hình phải khớp lời: mỗi câu kể 1 cảnh (`src` dạng mảng khi đoạn có nhiều cảnh), rồi soát bằng `scenes.cjs` TRƯỚC khi dựng
+(mục "Chọn cảnh" trong references):
+```bash
+node "$SK/scripts/scenes.cjs" --script <workdir>/script.json --src <phim gốc> --out <workdir>/scenes   # Read scenes-NN.jpg + scenes.txt
+```
 
 ## 5. Dựng video
 
+Chọn nhạc nền: đọc `references/music.md`, chọn 1 bản theo thể loại / không khí chính của phim.
+
 ```bash
 node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<ten>.mp4 \
-  --out ~/Downloads/recap-<ten>.mp4 --title "DÒNG TIÊU ĐỀ 1|DÒNG 2" --work <workdir>/build
+  --out ~/Downloads/recap-<ten>.mp4 --title "DÒNG TIÊU ĐỀ 1|DÒNG 2" --work <workdir>/build \
+  --music "$SK/assets/music/<file>.mp3"
 ```
 
 - Giọng: mặc định máy chủ TTS `http://207.148.72.198:8000/tts` (POST `{"text","voice":"Ngọc Huyền"}` →
@@ -69,16 +77,29 @@ node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<t
   xong thì `pkill -f "18000:127.0.0.1:8000"`. Không tự sửa tường lửa máy chủ.
 - Dự phòng: `TTS_URL=linh` (giọng Linh của macOS, máy, kém tự nhiên hơn; trên Linux tự dùng giọng Microsoft
   `vi-VN-HoaiMyNeural` qua edge-tts). Báo người dùng khi dùng.
-- Tuỳ chỉnh: `TTS_SPEED` (1.15), `MUSIC_VOLUME` (0.24), `SOURCE_VOLUME` (mặc định 0: bỏ hẳn tiếng gốc, vì lời thoại gốc lẫn với lời dẫn; chỉ đặt 0.05–0.1 khi người dùng muốn nghe tiếng nền phim),
-  `--music none|file.mp3`, `--crop x,y,w,h` (phần khung hình giữ lại, mặc định bỏ dải phụ đề gốc ở đáy
-  và hai mép), `--only N` để dựng lại một đoạn.
+- Tuỳ chỉnh: `TTS_SPEED` (1.15), `MUSIC_VOLUME` (hệ số thêm, mặc định 1: 1.4 to hơn / 0.7 nhỏ hơn — nhạc đã tự cân về `MUSIC_LUFS` -33), `SOURCE_VOLUME` (mặc định 0: bỏ hẳn tiếng gốc, vì lời thoại gốc lẫn với lời dẫn; chỉ đặt 0.05–0.1 khi người dùng muốn nghe tiếng nền phim),
+  `--music none|file.mp3`, `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
+  `--delogo x,y,w,h[;…]` (xoá logo), `--only N` để dựng lại một đoạn.
+- **Phim ngang hay dọc** (`build.cjs` tự nhận theo khung gốc):
+  - Ngang: mặc định `--crop .125,0,.75,.8` (bỏ hai mép và dải phụ đề gốc ở đáy); phụ đề nằm cao hơn thì giảm h.
+  - Dọc (9:16, reel / phim ngắn quay dọc): KHÔNG có dòng tiêu đề phía trên (`--title` bị bỏ qua); giữ TRỌN khung, phủ
+    kín chiều ngang (full hai bên, phim 9:16 = full màn hình); phụ đề lời dẫn đè lên phần dưới khung (~80% chiều cao); có `--blur` thì phụ đề lời dẫn đặt ĐÈ đúng lên dải
+    phụ đề gốc (che luôn chữ gốc, màn hình chỉ còn 1 dải chữ).
+    Phụ đề gốc của phim dọc thường nằm GIỮA khung (~60–75% chiều cao) → BẮT BUỘC làm mờ nó bằng `--blur x,y,w,h`
+    (tỉ lệ khung gốc), lấy đúng dải đã dùng cho `subs.sh` ở bước 2 — vùng `subs.sh` `"iw*W:ih*H:iw*X:ih*Y"` → `--blur X,Y,W,H`
+    (nới thêm ~0.01 mỗi phía). Vd phụ đề ở 63–71% chiều cao: `--blur 0.1,0.63,0.8,0.08`. Kiểm bằng 1 khung hình: chữ gốc đã mờ.
+- **Xoá logo / watermark** (`--delogo x,y,w,h`, nhiều vùng: ngăn bằng `;` hoặc lặp tham số): CHỈ dùng khi người dùng yêu cầu
+  ("bỏ logo", "xoá watermark"…) — mặc định không xoá. Xác định vùng: xem 3–4 khung hình ở các thời điểm khác nhau
+  (`ffmpeg -ss <giây> -i <phim> -frames:v 1 f.jpg`, Read), logo là hình / chữ đứng yên ở cùng chỗ (thường ở góc); đo theo
+  tỉ lệ khung gốc, nới ~0.01 mỗi phía. Vd logo tròn góc trên trái phim dọc: `--delogo 0.01,0.225,0.17,0.095`. Dựng xong
+  Read 1 khung hình kiểm: logo đã mất, không còn vệt lạ. Logo to / nằm đè lên mặt người thì báo người dùng (xoá sẽ để lại vệt nhoè).
 - Bố cục: nền là chính cảnh đó làm mờ, tiêu đề vàng phía trên, cảnh phim ở giữa, phụ đề lời dẫn bên dưới.
   Âm lượng cuối chuẩn hoá -14 LUFS.
 
 ## 6. Kiểm tra trước khi giao
 
 ```bash
-bash "$SK/scripts/sheet.sh" <workdir>/build      # Read sheet.jpg: cảnh có khớp lời kể không
+bash "$SK/scripts/sheet.sh" <workdir>/build      # Read sheet.jpg: bố cục, cảnh giữa mỗi đoạn (đã soát chi tiết bằng scenes.cjs)
 ffmpeg -i out.mp4 -af ebur128 -f null - 2>&1 | grep -A1 Integrated | tail -1   # ≈ -14 LUFS
 ```
 
@@ -98,8 +119,9 @@ Cần sửa / dựng lại sau đó → làm lại từ đầu (tải lại phim
 ## 7. Giao cho người dùng
 
 - Đường dẫn file, độ dài, giọng, nhạc. `open` file để người dùng xem.
-- Nhạc mặc định "Interloper" (Kevin MacLeod, CC BY 4.0): nhắc ghi nguồn khi đăng:
-  `Music: "Interloper" by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0`
+- Nhạc: tên bài đã chọn + lý do 1 câu. "Interloper" (Kevin MacLeod, CC BY 4.0) → nhắc ghi nguồn khi đăng:
+  `Music: "Interloper" by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0`. Bài khác trong `references/music.md`
+  là nhạc thương mại → nhắc dễ bị Content ID / rights manager nhận diện (mục "Bản quyền" trong đó).
 - Nhắc ngắn: cảnh phim thuộc hãng gốc; đăng recap có thể bị gỡ/khiếu nại; không đưa lên snapshort.tv
   khi chưa có quyền.
 - Không bắt chước hay nhái giọng của một người thật (YouTuber, diễn viên): chỉ học lối kể.
