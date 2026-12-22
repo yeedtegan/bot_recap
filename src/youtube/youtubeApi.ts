@@ -4,7 +4,8 @@
  *
  * Cấu hình (.env): YT_CLIENT_ID, YT_CLIENT_SECRET (OAuth client loại "Desktop app" trong Google Cloud, bật YouTube Data API v3),
  * YT_REFRESH_TOKEN (lấy bằng `npm run youtube-upload -- --auth`).
- * Hạn mức mặc định 10.000 đơn vị/ngày: upload 1 video = 1.600, tạo danh sách phát / thêm vào danh sách phát = 50
+ * Hạn mức mặc định 10.000 đơn vị/ngày: upload 1 video = 1.600, tạo danh sách phát / thêm vào danh sách phát = 50,
+ * đọc danh sách (video / danh sách phát của kênh, chống trùng) = 1 mỗi trang 50 mục
  * → khoảng 6 video/ngày. Hết hạn mức → QuotaExceededError (chạy lại hôm sau, đặt lại 0h giờ Thái Bình Dương).
  */
 import fs from "node:fs";
@@ -88,6 +89,52 @@ export class YoutubeClient {
     });
     if (!res.ok) await apiError(res, what);
     return (await res.json()) as T;
+  }
+
+  /** Đọc hết các trang (50 mục / trang, 1 đơn vị hạn mức / trang). */
+  private async allPages<T>(url: string, what: string): Promise<T[]> {
+    const out: T[] = [];
+    let page = "";
+    for (let i = 0; i < 200; i++) {
+      const res = await fetch(`${url}&maxResults=50${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`, {
+        headers: { Authorization: `Bearer ${await this.accessToken()}` },
+      });
+      if (!res.ok) await apiError(res, what);
+      const j = (await res.json()) as { items?: T[]; nextPageToken?: string };
+      out.push(...(j.items ?? []));
+      if (!j.nextPageToken) break;
+      page = j.nextPageToken;
+    }
+    return out;
+  }
+
+  /** Mọi danh sách phát của kênh — để dùng lại, không tạo trùng tên. */
+  async listMyPlaylists(): Promise<{ id: string; title: string }[]> {
+    const items = await this.allPages<{ id: string; snippet: { title: string } }>(`${API}/playlists?part=snippet&mine=true`, "đọc danh sách phát của kênh");
+    return items.map((it) => ({ id: it.id, title: it.snippet.title }));
+  }
+
+  /** ID các video trong một danh sách phát — để không thêm 1 video vào danh sách 2 lần. */
+  async listPlaylistVideoIds(playlistId: string): Promise<Set<string>> {
+    const items = await this.allPages<{ snippet: { resourceId?: { videoId?: string } } }>(
+      `${API}/playlistItems?part=snippet&playlistId=${encodeURIComponent(playlistId)}`,
+      "đọc video trong danh sách phát",
+    );
+    return new Set(items.map((it) => it.snippet.resourceId?.videoId ?? "").filter(Boolean));
+  }
+
+  /** Mọi video đã upload của kênh (kể cả riêng tư / chưa công khai) — để không upload trùng tiêu đề. */
+  async listMyUploads(): Promise<{ id: string; title: string }[]> {
+    const res = await fetch(`${API}/channels?part=contentDetails&mine=true`, { headers: { Authorization: `Bearer ${await this.accessToken()}` } });
+    if (!res.ok) await apiError(res, "đọc kênh");
+    const j = (await res.json()) as { items?: { contentDetails?: { relatedPlaylists?: { uploads?: string } } }[] };
+    const uploads = j.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+    if (!uploads) return [];
+    const items = await this.allPages<{ snippet: { title: string; resourceId?: { videoId?: string } } }>(
+      `${API}/playlistItems?part=snippet&playlistId=${encodeURIComponent(uploads)}`,
+      "đọc video đã upload của kênh",
+    );
+    return items.flatMap((it) => (it.snippet.resourceId?.videoId ? [{ id: it.snippet.resourceId.videoId, title: it.snippet.title }] : []));
   }
 
   /** Kênh của tài khoản đã cấp quyền (để in ra cho chắc đúng kênh). */

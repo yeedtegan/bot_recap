@@ -31,6 +31,8 @@ import { fetchRecapSheet } from "../src/recap/sheet";
 import {
   buildPlan,
   emptyUploadState,
+  findPlaylist,
+  findUploaded,
   markUploaded,
   nextJobs,
   planCsv,
@@ -92,12 +94,40 @@ async function localVideo(url: string): Promise<{ file: string; temp: boolean }>
 const DESCRIPTION_EXTRA = (process.env.YT_DESCRIPTION ?? "").replace(/\\n/g, "\n").trim();
 const description = (row: PlanRow) => videoDescription(row, DESCRIPTION_EXTRA);
 
+/** Danh sách phát / video của kênh — đọc 1 lần mỗi lần chạy (thêm cái mới tạo vào đây). */
+let channelPlaylists: { id: string; title: string }[] | null = null;
+let channelUploads: { id: string; title: string }[] | null = null;
+const playlistMembers = new Map<string, Set<string>>();
+
+/** Thêm video vào danh sách phát — bỏ qua nếu đã có trong danh sách (không thêm 2 lần). */
+async function addToPlaylistOnce(yt: YoutubeClient, playlistId: string, videoId: string): Promise<boolean> {
+  let members = playlistMembers.get(playlistId);
+  if (!members) {
+    members = await yt.listPlaylistVideoIds(playlistId);
+    playlistMembers.set(playlistId, members);
+  }
+  if (members.has(videoId)) return false;
+  await yt.addToPlaylist(playlistId, videoId);
+  members.add(videoId);
+  return true;
+}
+
 async function ensurePlaylist(yt: YoutubeClient, state: UploadState, film: PlanFilm, privacy: Privacy): Promise<string> {
   const have = state.playlists[film.filmKey];
   if (have) return have.playlistId;
+  // Sổ chưa có: tìm trên kênh danh sách cùng tên (tạo tay / qua Studio / lần trước chưa ghi sổ) → dùng lại, không tạo trùng.
+  channelPlaylists ??= await yt.listMyPlaylists();
+  const found = findPlaylist(channelPlaylists, film.film);
+  if (found) {
+    state.playlists[film.filmKey] = { playlistId: found.id, title: found.title, createdAt: new Date().toISOString() };
+    saveState(state);
+    console.log(`  📃 dùng lại danh sách phát đã có "${found.title}": https://www.youtube.com/playlist?list=${found.id}`);
+    return found.id;
+  }
   const title = playlistTitle(film.film);
   const playlistId = await yt.createPlaylist(title, `Recap phim ${film.film}`, privacy);
   state.playlists[film.filmKey] = { playlistId, title, createdAt: new Date().toISOString() };
+  channelPlaylists.push({ id: playlistId, title });
   saveState(state);
   console.log(`  📃 tạo danh sách phát "${title}": https://www.youtube.com/playlist?list=${playlistId}`);
   return playlistId;
@@ -192,14 +222,26 @@ async function main(): Promise<void> {
         console.log(`\n🎬 ${f.film}`);
         const playlistId = await ensurePlaylist(yt, state, f, privacy);
         for (const r of f.toAddToPlaylist) {
-          await yt.addToPlaylist(playlistId, state.videos[r.key].videoId);
+          const added = await addToPlaylistOnce(yt, playlistId, state.videos[r.key].videoId);
           state.videos[r.key].inPlaylist = true;
           saveState(state);
-          console.log(`  ➕ phần ${r.part} vào danh sách phát`);
+          console.log(`  ➕ phần ${r.part} ${added ? "vào danh sách phát" : "đã có trong danh sách phát"}`);
         }
         for (const r of f.toUpload) {
           if (uploaded >= limit) throw new LimitReached();
           const title = videoTitle(r);
+          // Video cùng tiêu đề đã có trên kênh (upload trước mà chưa ghi sổ / qua Studio chưa --mark / upload tay) → dùng lại.
+          channelUploads ??= await yt.listMyUploads();
+          const existing = findUploaded(channelUploads, title);
+          if (existing) {
+            state.videos[r.key] = { videoId: existing.id, title, uploadedAt: new Date().toISOString() };
+            saveState(state);
+            await addToPlaylistOnce(yt, playlistId, existing.id);
+            state.videos[r.key].inPlaylist = true;
+            saveState(state);
+            console.log(`  ♻️ "${title}" đã có trên kênh → https://youtu.be/${existing.id} (không upload lại)`);
+            continue;
+          }
           const { file, temp } = await localVideo(r.recapUrl);
           try {
             let last = 0;
@@ -216,7 +258,8 @@ async function main(): Promise<void> {
             saveState(state);
             uploaded++;
             console.log(`  ✅ "${title}" → https://youtu.be/${up.id}${up.privacyStatus !== privacy ? ` (YouTube để ${up.privacyStatus})` : ""}`);
-            await yt.addToPlaylist(playlistId, up.id);
+            channelUploads.push({ id: up.id, title });
+            await addToPlaylistOnce(yt, playlistId, up.id);
             state.videos[r.key].inPlaylist = true;
             saveState(state);
           } finally {

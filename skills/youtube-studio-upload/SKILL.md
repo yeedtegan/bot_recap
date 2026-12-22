@@ -42,21 +42,30 @@ JSON `jobs`: mỗi mục là một phim ĐỦ TẬP, theo thứ tự sheet:
 
 Với mỗi phim, mỗi mục `upload[]`:
 
-1. Tải video: `curl -fL --retry 3 -o "<tmp>/<key không có ':'>.mp4" "<recapUrl>"` (kiểm file > 1 MB).
-2. Trước khi upload: mở **studio.youtube.com → Nội dung (Content)**, tìm theo đúng `title`. Đã có video trùng tiêu đề (lần chạy
-   trước upload xong mà chưa kịp `--mark`) → KHÔNG upload lại: lấy ID video đó, sang bước 6.
+1. Làm bước 2 (chống trùng) TRƯỚC; chỉ khi cần upload mới tải video: `curl -fL --retry 3 -o "<tmp>/<key không có ':'>.mp4" "<recapUrl>"` (kiểm file > 1 MB).
+2. **Chống upload trùng** (bắt buộc, mỗi phần): mở **studio.youtube.com → Nội dung (Content)**, ô tìm kiếm / lọc theo đúng `title`.
+   - Đã có video trùng tiêu đề (lần trước upload xong mà chưa `--mark`, upload tay, hoặc cách API đã upload) → KHÔNG upload:
+     lấy ID video đó; chưa nằm trong danh sách phát của phim thì thêm vào (xem mục `addToPlaylist`), rồi sang bước 6.
+   - Có **bản nháp (Draft)** / video đang xử lý trùng tiêu đề hoặc tên file `<key>` (lần trước upload dở) → mở tiếp bản nháp đó
+     làm bước 4–5, KHÔNG upload file mới.
+   - Không có → upload (bước 3). Không chạy song song với `npm run youtube-upload` (cách API) cùng lúc.
 3. Studio → **Tạo (Create) → Tải video lên (Upload videos)** → chọn file vừa tải.
 4. Trang **Chi tiết (Details)**:
    - Tiêu đề = `title` (xoá tên file Studio tự điền, dán đúng nguyên văn); Mô tả = `description`.
-   - **Danh sách phát**: chọn đúng `playlist.title`. Chưa có (`playlistId` null, phần đầu tiên của phim) → "Tạo danh sách phát
-     mới / New playlist", tên = `playlist.title`, chế độ = `privacy` → Tạo → tích chọn nó → Xong.
+   - **Danh sách phát** (mỗi phim đúng 1 danh sách — KHÔNG tạo trùng):
+     - `playlistId` có → tích chọn danh sách đúng tên `playlist.title`.
+     - `playlistId` null → mở ô chọn danh sách phát, **tìm theo đúng tên `playlist.title` trước** (có thể đã tạo ở lần trước mà
+       chưa ghi sổ, hoặc tạo tay): đã có → tích chọn nó, KHÔNG tạo mới. Chỉ khi không có mới "Tạo danh sách phát mới /
+       New playlist", tên = `playlist.title`, chế độ = `privacy` → Tạo → tích chọn nó → Xong.
+     - Thấy nhiều danh sách cùng tên → chọn cái đầu, báo người dùng trong báo cáo cuối (không tự xoá).
    - Người xem: **"Không, nội dung này không dành cho trẻ em"**.
    - Các mục khác giữ mặc định.
 5. **Tiếp (Next)** tới trang **Chế độ hiển thị (Visibility)** → chọn theo `privacy` (public = Công khai) → **Lưu / Xuất bản**.
    Không cần đợi YouTube xử lý HD / kiểm tra bản quyền xong. Chép **đường liên kết video** hiện trong hộp thoại
    (`https://youtu.be/<videoId>`) trước khi đóng.
-6. Phần đầu của phim mà `playlistId` còn null: mở Studio → **Danh sách phát (Playlists)**, mở danh sách đúng tên → lấy ID trong
-   đường dẫn (`list=PL…`).
+6. `playlistId` còn null (dù vừa tạo mới hay dùng lại danh sách có sẵn): mở Studio → **Danh sách phát (Playlists)**, mở danh sách
+   đúng tên → lấy ID trong đường dẫn (`list=PL…`). BẮT BUỘC truyền `--playlist-id` ở bước 7 — thiếu thì `--mark` báo lỗi
+   (sổ phải biết ID để lần sau chọn đúng, không tạo trùng); khi đó lấy ID rồi chạy lại `--mark`, KHÔNG upload lại.
 7. Ghi sổ NGAY (bước bắt buộc — không ghi thì lần sau upload lại):
    ```bash
    $RUN npm run -s youtube-upload -- --mark "<key>" --video-id <videoId> [--playlist-id <PL…>]
@@ -64,8 +73,8 @@ Với mỗi phim, mỗi mục `upload[]`:
    Lỗi (sai key / ID) → sửa rồi chạy lại lệnh, không upload lại video.
 8. Xoá file tạm của phần này.
 
-Mục `addToPlaylist[]`: Studio → mở video `videoId` → Chi tiết → Danh sách phát → chọn `playlist.title` → Lưu, rồi
-`--mark "<key>" --video-id <videoId>` (cùng ID).
+Mục `addToPlaylist[]`: Studio → mở video `videoId` → Chi tiết → Danh sách phát → **đã tích sẵn `playlist.title` thì giữ nguyên**
+(không thêm lần 2), chưa thì tích chọn → Lưu, rồi `--mark "<key>" --video-id <videoId>` (cùng ID).
 
 ## 3. Dừng lại và báo người dùng khi
 

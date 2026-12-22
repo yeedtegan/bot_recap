@@ -82,6 +82,27 @@ export function videoTitle(row: Pick<PlanRow, "film" | "part" | "partCount">): s
   return fit(film, row.partCount > 1 ? ` | Phần ${row.part}` : "", 100);
 }
 
+/**
+ * Danh sách phát đã có trên kênh của phim (cùng tên, kể cả tạo tay / bằng YouTube Studio / lần chạy trước chưa ghi sổ) → dùng lại,
+ * không tạo trùng. So tên đúng như tiêu đề script đặt, hoặc cùng khoá phim (bỏ nhãn [Tập …], hoa thường, khoảng trắng).
+ * Nhiều danh sách cùng tên → lấy cái đầu tiên YouTube trả về.
+ */
+export function findPlaylist(playlists: { id: string; title: string }[], film: string): { id: string; title: string } | undefined {
+  const title = playlistTitle(film);
+  const key = filmKey(film);
+  return playlists.find((p) => p.title === title) ?? playlists.find((p) => filmKey(p.title) === key);
+}
+
+/**
+ * Video đã có trên kênh với đúng tiêu đề sẽ đặt (lần trước upload xong mà chưa kịp ghi sổ, upload qua Studio mà chưa --mark,
+ * upload tay) → dùng lại video đó, không upload trùng. So sau khi gộp khoảng trắng.
+ */
+export function findUploaded(uploads: { id: string; title: string }[], title: string): { id: string; title: string } | undefined {
+  const norm = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim();
+  const want = norm(title);
+  return uploads.find((u) => norm(u.title) === want);
+}
+
 /** Mô tả video: "Recap phim <tên> – Phần k/n." + phần thêm (YT_DESCRIPTION). */
 export function videoDescription(row: Pick<PlanRow, "film" | "part" | "partCount">, extra = ""): string {
   const head = `Recap phim ${clean(row.film)}${row.partCount > 1 ? ` – Phần ${row.part}/${row.partCount}` : ""}.`;
@@ -182,6 +203,10 @@ export function markUploaded(state: UploadState, films: PlanFilm[], key: string,
   const film = films.find((f) => f.rows.some((r) => r.key === key));
   const row = film?.rows.find((r) => r.key === key);
   if (!film || !row) throw new Error(`không có phần ${key} trên sheet (dùng "key" trong --next-json)`);
+  // Sổ chưa có danh sách phát của phim → bắt buộc ghi ID (lần sau chọn lại đúng danh sách, không tạo trùng).
+  if (!playlistId && !state.playlists[film.filmKey]) {
+    throw new Error(`phim "${row.film}" chưa có danh sách phát trong sổ — thêm --playlist-id <PL…> (ID danh sách phát đã chọn / tạo trong Studio)`);
+  }
   state.videos[key] = { videoId, title: videoTitle(row), uploadedAt: state.videos[key]?.uploadedAt ?? now.toISOString(), inPlaylist: true };
   if (playlistId && !state.playlists[film.filmKey]) {
     state.playlists[film.filmKey] = { playlistId, title: playlistTitle(film.film), createdAt: now.toISOString() };

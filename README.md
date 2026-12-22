@@ -30,6 +30,9 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
    upload theo thứ tự (`<Tên phim> | Phần k`, chế độ `YT_PRIVACY`, mặc định public) rồi thêm vào danh sách phát. Sheet thêm phần
    mới sau này thì upload tiếp vào cùng danh sách phát.
 3. Sổ `storage/youtube-upload/state.json` đánh dấu video đã upload, nên chạy lại không upload lại.
+4. Chống trùng cả khi sổ chưa ghi (lần trước dừng giữa chừng, upload qua Studio chưa ghi sổ, upload tay): trước khi tạo danh sách
+   phát thì tìm danh sách cùng tên trên kênh để dùng lại; trước khi upload thì tìm video cùng tiêu đề trên kênh để dùng lại; không
+   thêm một video vào danh sách phát hai lần.
 
 Tham số: `--dry-run` (chỉ ghi danh sách và in kế hoạch), `--limit N` (upload tối đa N video lần này).
 
