@@ -397,6 +397,28 @@ test("API GET /dist/recap: link video gốc (mọi dạng link) → link video r
     assert.equal((await get(q("https://youtu.be/vid1"), TOKEN)).status, 200, "DIST_TOKEN cũng tra được");
     assert.equal((await get(q("https://youtu.be/vid1"), "sai-token-1234567890")).status, 401);
     assert.equal((await get("/dist/workers")).status, 401, "token chỉ-đọc không gọi được API của worker");
+
+    // Tra nhiều link một lần: giữ thứ tự, link sai không làm hỏng cả lô.
+    const post = async (body: unknown, token = READ) => {
+      const res = await fetch(`${base}/dist/recap/lookup`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as { results?: Record<string, unknown>[] } };
+    };
+    const many = await post({ links: ["https://youtu.be/vid1", "https://www.youtube.com/watch?v=vid2", "https://youtu.be/khongco", "abc"] });
+    assert.equal(many.status, 200);
+    assert.deepEqual(
+      many.body.results?.map((r) => [r.found, r.status ?? null, typeof r.recapUrl === "string", r.error ?? null]),
+      [
+        [true, "done", true, null],
+        [true, "queued", false, null],
+        [false, null, false, null],
+        [false, null, false, "link không hợp lệ"],
+      ],
+    );
+    assert.equal((await post({ links: [] })).status, 400);
+    assert.equal((await post({ links: Array(501).fill("https://youtu.be/vid1") })).status, 400);
+    assert.equal((await post({ links: ["https://youtu.be/vid1"] }, "sai-token-1234567890")).status, 401);
   } finally {
     await server.close();
   }

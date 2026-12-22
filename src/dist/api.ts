@@ -10,7 +10,8 @@
  *   POST /dist/fail       {workerId, taskId, leaseToken, kind, error}
  *   GET  /dist/workers    → danh sách worker;  GET /dist/progress/<group> → tiến độ nhóm
  *   GET  /dist/recap?link=<link video gốc>  → link video recap tương ứng (200 | 404 chưa có trong sổ). Nhận cả DIST_TOKEN lẫn
- *                                         token chỉ-đọc RECAP_API_TOKEN (token này chỉ gọi được endpoint này).
+ *                                         token chỉ-đọc RECAP_API_TOKEN (token này chỉ gọi được 2 endpoint tra link).
+ *   POST /dist/recap/lookup {links: [link…]} (tối đa 500) → 200 {results: [{found, link, status, recapUrl…}…]} cùng thứ tự
  *   /dist/claude/{lease,renew,release,exhausted,status} → kho tài khoản Claude riêng (src/claude/brokerServer.ts)
  */
 import fs from "node:fs";
@@ -61,6 +62,7 @@ const RESULT_EXTS = new Set(["mp4", "webm", "mov", "mkv"]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/;
 const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_RESULT_INFO_BYTES = 1024 * 1024;
+const MAX_LOOKUP_LINKS = 500;
 
 class HttpError extends Error {
   constructor(
@@ -165,6 +167,20 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
       if (!/^https?:\/\/\S+$/i.test(link) || link.length > 2000) throw new HttpError(400, "Thiếu hoặc sai tham số link (link video gốc, http/https)");
       const r = opts.lookupRecap(link);
       return send(res, r.found ? 200 : 404, r);
+    }
+
+    if (route === "POST recap" && parts.length === 2 && parts[1] === "lookup") {
+      if (!opts.lookupRecap) throw new HttpError(404, "Bot chưa bật recap theo Google Sheet");
+      const links = (await readJson(req)).links;
+      if (!Array.isArray(links) || links.length === 0) throw new HttpError(400, "Thiếu links (mảng link video gốc)");
+      if (links.length > MAX_LOOKUP_LINKS) throw new HttpError(400, `Tối đa ${MAX_LOOKUP_LINKS} link mỗi lần`);
+      const results = links.map((l) => {
+        const link = typeof l === "string" ? l.trim() : "";
+        // Link sai không làm hỏng cả lô: trả mục lỗi riêng.
+        if (!/^https?:\/\/\S+$/i.test(link) || link.length > 2000) return { found: false, link: typeof l === "string" ? l : String(l), error: "link không hợp lệ" };
+        return opts.lookupRecap!(link);
+      });
+      return send(res, 200, { results });
     }
 
     if (route === "POST lease") {
@@ -285,7 +301,10 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
       if (parts[0] !== "dist") throw new HttpError(404, "Không có endpoint này");
       if (!tokenMatches(req.headers.authorization, expected)) {
         // Token chỉ-đọc: chỉ tra link recap.
-        const readOnly = expectedRead && req.method === "GET" && parts[1] === "recap" && parts.length === 2;
+        const readOnly =
+          expectedRead &&
+          parts[1] === "recap" &&
+          ((req.method === "GET" && parts.length === 2) || (req.method === "POST" && parts.length === 3 && parts[2] === "lookup"));
         if (!readOnly || !tokenMatches(req.headers.authorization, expectedRead)) throw new HttpError(401, "Sai hoặc thiếu token");
       }
       await routes(req, res, parts.slice(1), url.searchParams);

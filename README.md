@@ -17,6 +17,8 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
     trả `{found, status, recapUrl, title, episode, …}`. `status`: `queued` (chưa xong; `task` = `pending` chờ worker /
     `leased` đang recap), `done` (có `recapUrl`), `failed` (có `error`). Link chưa có trong sổ → 404. Mọi dạng link YouTube
     của cùng video (youtu.be, `watch?v=`, `shorts/`, có `&t=`…) đều ra cùng kết quả.
+  - Tra nhiều link một lần: `POST /dist/recap/lookup` với body `{"links": ["…", "…"]}` (tối đa 500) → `{"results": [...]}`
+    cùng thứ tự; mỗi mục giống kết quả tra 1 link (chưa có trong sổ → `found: false`; link sai → `error`).
 
 ## Tài khoản Claude
 
