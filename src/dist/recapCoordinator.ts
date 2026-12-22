@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CoordinatorHooks, ResultMeta } from "./api";
 import type { DistTask, FailKind, TaskStore } from "./taskStore";
-import { fetchRecapSheet, partLabel, recapHints, type SheetPart } from "../recap/sheet";
+import { fetchRecapSheet, linkKey, partLabel, recapHints, type SheetPart } from "../recap/sheet";
 import type { RecapLang } from "../recap/runRecap";
 
 export const RECAP_KIND = "recap";
@@ -83,6 +83,26 @@ export function recapDoneMessage(item: Pick<RecapItem, "title" | "episode" | "pa
   return `🎬 Phim ${item.title || item.videoTitle || "(chưa có tên)"}${label ? ` ${label}` : ""}: ${item.url}`;
 }
 
+/** Kết quả tra link video gốc → video recap (API GET /dist/recap). */
+export interface RecapLookup {
+  found: boolean;
+  link: string;
+  key: string;
+  /** queued = đã xếp, chưa xong (xem `task`: pending = chờ worker, leased = đang recap); done = có video; failed = lỗi. */
+  status?: RecapItem["status"];
+  task?: string;
+  /** Link video recap (khi done). */
+  recapUrl?: string;
+  title?: string;
+  episode?: string;
+  partIndex?: number;
+  partCount?: number;
+  row?: number;
+  videoTitle?: string;
+  error?: string;
+  updatedAt?: string;
+}
+
 export function recapTaskId(key: string): string {
   return `recap_${createHash("sha1").update(key).digest("hex").slice(0, 16)}`;
 }
@@ -129,6 +149,29 @@ export class RecapSheetDispatcher {
 
   items(): RecapItem[] {
     return Object.values(this.state.items);
+  }
+
+  /** Tra link video gốc (mọi dạng link của cùng video — linkKey) → trạng thái + link video recap trong sổ. */
+  lookup(link: string): RecapLookup {
+    const key = linkKey(link);
+    const it = this.state.items[key];
+    if (!it) return { found: false, link, key };
+    return {
+      found: true,
+      link: it.link,
+      key,
+      status: it.status,
+      ...(it.status === "queued" ? { task: this.store.get(it.taskId)?.status ?? "missing" } : {}),
+      ...(it.url && it.status === "done" ? { recapUrl: it.url } : {}),
+      title: it.title,
+      ...(it.episode ? { episode: it.episode } : {}),
+      partIndex: it.partIndex,
+      partCount: it.partCount,
+      row: it.row,
+      ...(it.videoTitle ? { videoTitle: it.videoTitle } : {}),
+      ...(it.error ? { error: it.error } : {}),
+      updatedAt: new Date(it.updatedAt).toISOString(),
+    };
   }
 
   /** Kiểm mỗi `everyMs` (mặc định 1 phút); lần đầu sau 15 giây. */

@@ -46,7 +46,12 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
     leaseTtlMs: Number(process.env.CLAUDE_BROKER_LEASE_TTL_MS ?? 180_000) || 180_000,
   });
   setLocalClaudeBroker(claudeBroker);
-  const server = await startCoordinatorServer({ store, hooks, claudeBroker, token: config.distToken, uploadDir: path.resolve("./storage/dist/upload"), host: config.distHost, port: config.distPort });
+  const readToken = (process.env.RECAP_API_TOKEN ?? "").trim();
+  const server = await startCoordinatorServer({
+    store, hooks, claudeBroker, token: config.distToken, uploadDir: path.resolve("./storage/dist/upload"), host: config.distHost, port: config.distPort,
+    ...(recap ? { lookupRecap: (link: string) => recap.lookup(link) } : {}),
+    ...(readToken ? { readToken } : {}),
+  });
   console.log(`[dist] API cho recap-worker: http://${config.distHost}:${server.port}`);
   const accounts = claudeBroker.accountCount();
   console.log(

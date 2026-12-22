@@ -9,6 +9,8 @@
  *   POST /dist/complete   {workerId, taskId}                               → {result}
  *   POST /dist/fail       {workerId, taskId, leaseToken, kind, error}
  *   GET  /dist/workers    → danh sách worker;  GET /dist/progress/<group> → tiến độ nhóm
+ *   GET  /dist/recap?link=<link video gốc>  → link video recap tương ứng (200 | 404 chưa có trong sổ). Nhận cả DIST_TOKEN lẫn
+ *                                         token chỉ-đọc RECAP_API_TOKEN (token này chỉ gọi được endpoint này).
  *   /dist/claude/{lease,renew,release,exhausted,status} → kho tài khoản Claude riêng (src/claude/brokerServer.ts)
  */
 import fs from "node:fs";
@@ -48,6 +50,10 @@ export interface CoordinatorApiOptions {
   maxUploadBytes?: number;
   /** Kho tài khoản Claude riêng — không có → /dist/claude/* trả 404 (worker dùng tài khoản trên máy nó). */
   claudeBroker?: ClaudeTokenBroker;
+  /** Tra link video gốc → video recap (GET /dist/recap). Không có → 404 (bot chưa bật recap theo sheet). */
+  lookupRecap?: (link: string) => { found: boolean };
+  /** Token CHỈ-ĐỌC (≥ 16 ký tự) cho hệ thống ngoài: chỉ gọi được GET /dist/recap. */
+  readToken?: string;
 }
 
 const FAIL_KINDS: FailKind[] = ["transient", "stuck", "bad_output", "account_limit", "content_violation", "unavailable"];
@@ -144,12 +150,22 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
 } {
   if (typeof opts.token !== "string" || opts.token.length < 16) throw new Error("DIST_TOKEN phải dài ít nhất 16 ký tự");
   const expected = createHash("sha256").update(opts.token).digest();
+  if (opts.readToken !== undefined && opts.readToken.length < 16) throw new Error("RECAP_API_TOKEN phải dài ít nhất 16 ký tự");
+  const expectedRead = opts.readToken ? createHash("sha256").update(opts.readToken).digest() : null;
   const { store, hooks } = opts;
   const workers = opts.workers ?? new WorkerRegistry();
   const maxUpload = opts.maxUploadBytes ?? 1024 * 1024 * 1024;
 
-  const routes = async (req: http.IncomingMessage, res: http.ServerResponse, parts: string[]): Promise<void> => {
+  const routes = async (req: http.IncomingMessage, res: http.ServerResponse, parts: string[], query: URLSearchParams): Promise<void> => {
     const route = `${req.method} ${parts[0] ?? ""}`;
+
+    if (route === "GET recap" && parts.length === 1) {
+      if (!opts.lookupRecap) throw new HttpError(404, "Bot chưa bật recap theo Google Sheet");
+      const link = (query.get("link") ?? "").trim();
+      if (!/^https?:\/\/\S+$/i.test(link) || link.length > 2000) throw new HttpError(400, "Thiếu hoặc sai tham số link (link video gốc, http/https)");
+      const r = opts.lookupRecap(link);
+      return send(res, r.found ? 200 : 404, r);
+    }
 
     if (route === "POST lease") {
       const body = await readJson(req);
@@ -267,8 +283,12 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
       const url = new URL(req.url ?? "/", "http://x");
       const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
       if (parts[0] !== "dist") throw new HttpError(404, "Không có endpoint này");
-      if (!tokenMatches(req.headers.authorization, expected)) throw new HttpError(401, "Sai hoặc thiếu token");
-      await routes(req, res, parts.slice(1));
+      if (!tokenMatches(req.headers.authorization, expected)) {
+        // Token chỉ-đọc: chỉ tra link recap.
+        const readOnly = expectedRead && req.method === "GET" && parts[1] === "recap" && parts.length === 2;
+        if (!readOnly || !tokenMatches(req.headers.authorization, expectedRead)) throw new HttpError(401, "Sai hoặc thiếu token");
+      }
+      await routes(req, res, parts.slice(1), url.searchParams);
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error("[dist] lỗi API:", err);

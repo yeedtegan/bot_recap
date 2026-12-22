@@ -345,3 +345,59 @@ test("recap-worker khởi động lại khi đang làm dở → nhận lại ch�
     await server.close();
   }
 });
+
+test("API GET /dist/recap: link video gốc (mọi dạng link) → link video recap; token chỉ-đọc chỉ gọi được endpoint này", async () => {
+  const s = await setup([{ ...part(1, "Phim A", 1, 2), episode: "Tập 1-20" }, part(2, "Phim A", 2, 2)]);
+  const READ = "read-only-token-abcdef";
+  const server = await startCoordinatorServer({
+    store: s.store, hooks: s.disp.hooks, token: TOKEN, readToken: READ,
+    lookupRecap: (link) => s.disp.lookup(link),
+    uploadDir: path.join(s.root, "upload"), port: 0, host: "127.0.0.1",
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  const get = async (p: string, token = READ) => {
+    const res = await fetch(`${base}${p}`, { headers: { Authorization: `Bearer ${token}` } });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const q = (link: string) => `/dist/recap?link=${encodeURIComponent(link)}`;
+  try {
+    await s.disp.tick();
+    const worker = new RecapWorker({
+      baseUrl: base, token: TOKEN, workerId: "api-worker", workDir: path.join(s.root, "w"),
+      heartbeatMs: 60_000, log: () => {}, checkReady: async () => "ok", videoTitle: async () => undefined,
+      run: async (_payload, o) => {
+        await fs.mkdir(o.workDir, { recursive: true });
+        const video = path.join(o.workDir, "recap.mp4");
+        await fs.writeFile(video, Buffer.alloc(200_000, 7));
+        return { video, answer: "xong", minutes: 1 };
+      },
+    });
+    assert.equal(await worker.runOnce(), "done");
+
+    // Xong: dạng link khác (youtu.be, có tham số thời gian) vẫn ra đúng video.
+    const done = await get(q("https://youtu.be/vid1?t=30"));
+    assert.equal(done.status, 200);
+    assert.equal(done.body.status, "done");
+    assert.match(String(done.body.recapUrl), /^https:\/\/files\.example\/recap_vi_.*\.mp4$/);
+    assert.equal(done.body.episode, "Tập 1-20");
+    assert.equal(done.body.title, "Phim A");
+
+    // Đã xếp, chưa xong → không có recapUrl.
+    const queued = await get(q("https://www.youtube.com/watch?v=vid2"));
+    assert.equal(queued.status, 200);
+    assert.equal(queued.body.status, "queued");
+    assert.equal(queued.body.task, "pending");
+    assert.equal(queued.body.recapUrl, undefined);
+
+    const missing = await get(q("https://www.youtube.com/watch?v=khongco"));
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.found, false);
+
+    assert.equal((await get("/dist/recap")).status, 400);
+    assert.equal((await get(q("https://youtu.be/vid1"), TOKEN)).status, 200, "DIST_TOKEN cũng tra được");
+    assert.equal((await get(q("https://youtu.be/vid1"), "sai-token-1234567890")).status, 401);
+    assert.equal((await get("/dist/workers")).status, 401, "token chỉ-đọc không gọi được API của worker");
+  } finally {
+    await server.close();
+  }
+});

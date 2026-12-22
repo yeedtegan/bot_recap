@@ -13,6 +13,10 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
   - Bot đọc trang "film recap" mỗi lần tối đa 10 link mới. Worker nhận hết việc thì đọc tiếp; hết link mới thì 10 phút đọc lại một lần.
   - Bot giao việc cho **recap-worker** (máy phụ). Xong thì gửi vào nhóm: `🎬 Phim <tên> phần <k>: <link>` (phim chỉ có 1 link thì không ghi phần).
   - Sổ `storage/recap-sheet/state.json` giữ các link đã xử lý, nên không recap lại.
+  - API tra link: `GET /dist/recap?link=<link video gốc>` (header `Authorization: Bearer <RECAP_API_TOKEN hoặc DIST_TOKEN>`)
+    trả `{found, status, recapUrl, title, episode, …}`. `status`: `queued` (chưa xong; `task` = `pending` chờ worker /
+    `leased` đang recap), `done` (có `recapUrl`), `failed` (có `error`). Link chưa có trong sổ → 404. Mọi dạng link YouTube
+    của cùng video (youtu.be, `watch?v=`, `shorts/`, có `&t=`…) đều ra cùng kết quả.
 
 ## Tài khoản Claude
 
