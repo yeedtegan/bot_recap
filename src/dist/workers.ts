@@ -2,6 +2,11 @@
  * Danh sách worker theo heartbeat (bot điều phối). Trạng thái tính từ lần heartbeat gần nhất:
  * online (< staleMs) → stale (< offlineMs, không giao thêm việc) → offline.
  * Chỉ giữ trong bộ nhớ: bot khởi động lại thì worker tự hiện lại ở heartbeat kế tiếp (≤ 30s).
+ *
+ * Chống TRÙNG workerId: mỗi tiến trình worker gửi `instance` (mã ngẫu nhiên lúc khởi động) khi lease / heartbeat. Cùng workerId mà
+ * có 2 tiến trình còn sống (heartbeat trong instanceTtlMs) → tiến trình đến SAU không được giao việc (lease 409) — nếu không, 2 bên
+ * giành nhau cùng việc "làm tiếp việc dở", đổi token của nhau, bên nào cũng bị huỷ, mỗi vòng tốn 1 lượt Claude.
+ * Worker cũ không gửi instance → như trước.
  */
 
 export type WorkerHealth = "online" | "stale" | "offline";
@@ -25,12 +30,46 @@ export interface WorkerRecord extends WorkerInfo {
   health: WorkerHealth;
 }
 
+export interface InstanceClaim {
+  ok: boolean;
+  /** Tiến trình đang giữ workerId (khi ok = false). */
+  holder?: { instance: string; host?: string; firstSeen: number };
+}
+
 export class WorkerRegistry {
   private readonly workers = new Map<string, { workerId: string; firstSeen: number; lastSeen: number; info: WorkerInfo }>();
+  /** workerId → các tiến trình (instance) đã thấy: lần đầu / lần cuối thấy, tên máy. */
+  private readonly instances = new Map<string, Map<string, { firstSeen: number; lastSeen: number; host?: string }>>();
 
   constructor(
-    private readonly opts: { staleMs?: number; offlineMs?: number; now?: () => number } = {},
+    private readonly opts: { staleMs?: number; offlineMs?: number; instanceTtlMs?: number; now?: () => number } = {},
   ) {}
+
+  /**
+   * Ghi nhận 1 tiến trình của workerId (lease / heartbeat). ok = false: có tiến trình KHÁC của cùng workerId còn sống và đến
+   * trước (firstSeen sớm hơn) → tiến trình này là bản trùng, không giao việc. `bye`: tiến trình thoát êm → bỏ khỏi danh sách
+   * (khởi động lại thì bản mới nhận việc ngay, không phải đợi bản cũ hết hạn).
+   */
+  claimInstance(workerId: string, instance: string, host?: string, bye = false): InstanceClaim {
+    const now = this.now;
+    const ttl = this.opts.instanceTtlMs ?? 75_000;
+    let map = this.instances.get(workerId);
+    if (!map) this.instances.set(workerId, (map = new Map()));
+    for (const [id, v] of map) if (now - v.lastSeen > ttl) map.delete(id);
+    if (bye) {
+      map.delete(instance);
+      return { ok: true };
+    }
+    const me = map.get(instance) ?? { firstSeen: now, lastSeen: now, host };
+    me.lastSeen = now;
+    if (host) me.host = host.slice(0, 100);
+    map.set(instance, me);
+    let holder: InstanceClaim["holder"];
+    for (const [id, v] of map) {
+      if (id !== instance && v.firstSeen < me.firstSeen && (!holder || v.firstSeen < holder.firstSeen)) holder = { instance: id, host: v.host, firstSeen: v.firstSeen };
+    }
+    return holder ? { ok: false, holder } : { ok: true };
+  }
 
   private get now(): number {
     return (this.opts.now ?? Date.now)();

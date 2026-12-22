@@ -11,17 +11,22 @@
  * - Mọi tài khoản Claude hết lượt → báo "account_limit" (bot điều phối trả việc về hàng đợi, không tính lần thử) + tạm dừng
  *   nhận việc limitPauseMs (mặc định 30 phút).
  * - Thiếu claude CLI / skill / yt-dlp / ffmpeg → không nhận việc (ghi trạng thái provider trong heartbeat).
- * - Luôn chạy thử trước (skill tải KHÔNG cookie trước, bị chặn mới dùng cookie — video công khai không cần cookie), kể cả khi
+ * - Luôn chạy thử trước (skill tải bằng cookie trước, cookie thất bại mới thử không cookie — video công khai vẫn tải được), kể cả khi
  *   file cookies đã hết hạn. Cookies Facebook / YouTube CỦA MÁY NÀY hết phiên (yt-dlp vẫn báo cần đăng nhập) → KHÔNG báo lỗi: giữ việc (heartbeat giữ lease), báo admin 1 lần (onCookiesNeeded — bot cookies của worker),
  *   đợi tới khi file cookies được thay (gửi qua bot cookies / chép tay) rồi chạy lại recap từ đầu (lượt Claude mới).
  *   Worker bị dừng trong lúc đợi → trả việc về hàng đợi (không tính lần thử) cho máy khác làm.
  * - Video gốc đã bị xoá / riêng tư / kênh bị khoá (videoUnavailableReason) → báo "unavailable" ngay: không đợi cookies,
  *   bot điều phối đánh failed luôn (không giao máy khác thử lại) và báo lỗi vào nhóm.
+ * - Cookies đã biết là hết phiên (lần trước bị đòi đăng nhập, file cookies chưa được thay — ghi trong <workDir>/cookies-dead/<workerId>.json,
+ *   nhớ qua khởi động lại) → việc mới cùng site ĐỢI cookies luôn, không mở lượt Claude chỉ để thất bại; admin chỉ được báo 1 lần
+ *   cho mỗi lần hết phiên.
+ * - Mỗi tiến trình gửi `instance` (mã ngẫu nhiên) + tên máy khi lease / heartbeat: bot điều phối thấy 2 tiến trình cùng workerId
+ *   → tiến trình đến sau bị từ chối (409 duplicate_worker) và in cảnh báo — không còn 2 bên giành nhau 1 việc.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Dispatcher } from "undici";
@@ -29,7 +34,7 @@ import type { FailKind } from "./taskStore";
 import type { WorkerInfo } from "./workers";
 import { RECAP_KIND, RECAP_PROVIDER, type RecapTaskPayload } from "./recapCoordinator";
 import { RecapNoOutputError, recapSkillDir, runRecap, type RecapLang, type RecapRunResult } from "../recap/runRecap";
-import { cookieFailureSite, videoUnavailableReason, cookieFilesEnv, cookiesPath, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
+import { cookieFailureSite, videoUnavailableReason, cookieFilesEnv, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
 
 const execFileAsync = promisify(execFile);
 
@@ -51,8 +56,6 @@ export interface RecapWorkerOptions {
   run?: (payload: RecapTaskPayload, opts: { jobId: string; workDir: string; turnPrefix?: string; env?: Record<string, string> }) => Promise<RecapRunResult>;
   /** Kiểm máy: "ok" hoặc "missing:<thiếu gì>" (test). */
   checkReady?: () => Promise<string>;
-  /** Tiêu đề video (yt-dlp) — để bot điều phối ghi "tập 1-20" (test). */
-  videoTitle?: (link: string, files?: CookieFiles) => Promise<string | undefined>;
   /** Cookies FB/YouTube của máy này (mặc định src/cookies/siteCookies.ts với cookieFiles; test thay được). */
   cookies?: RecapCookies;
   /**
@@ -130,45 +133,18 @@ export async function defaultCheckReady(lang: RecapLang = "vi"): Promise<string>
   return missing.length ? `missing:${missing.join(", ")}` : "ok";
 }
 
-/**
- * Tiêu đề video (yt-dlp) — giống skills/.../download.sh: máy không có deno thì dùng node làm JS runtime (YouTube cần),
- * thử KHÔNG cookie trước, bị chặn ("Sign in to confirm you're not a bot"…) mà máy có file cookies của site → thử lại bằng cookie
- * (YTDLP_YT_COOKIES_FIRST=1: link YouTube dùng cookie luôn).
- */
-async function defaultVideoTitle(link: string, files?: CookieFiles): Promise<string | undefined> {
-  const base = ["--no-playlist", "--sleep-requests", "1", "--skip-download", "--print", "title"];
-  if (!(await hasCommand("deno")) && (await hasCommand("node"))) base.push("--js-runtimes", "node");
-  const site = siteOfLink(link);
-  const cookieFile = site ? cookiesPath(site, files) : "";
-  const attempts: string[][] = [[]];
-  // yt-dlp ghi đè file --cookies → đưa BẢN SAO tạm (của bản làm việc <file>.work nếu mới hơn file gốc — như download.sh),
-  // không đụng file gốc / bản làm việc.
-  let tmpDir = "";
-  if (cookieFile && fs.existsSync(cookieFile) && fs.statSync(cookieFile).size > 0) {
-    const work = `${cookieFile}.work`;
-    const src = fs.existsSync(work) && fs.statSync(work).mtimeMs >= fs.statSync(cookieFile).mtimeMs ? work : cookieFile;
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "title-ck-"));
-    const copy = path.join(tmpDir, "cookies.txt");
-    fs.copyFileSync(src, copy);
-    fs.chmodSync(copy, 0o600);
-    // YTDLP_YT_COOKIES_FIRST=1 (IP bị YouTube chặn hẳn khi không đăng nhập): link YouTube dùng cookie luôn, không thử không cookie.
-    if (site === "youtube" && process.env.YTDLP_YT_COOKIES_FIRST === "1") attempts.length = 0;
-    attempts.push(["--cookies", copy]);
-  }
+/** Tiêu đề video từ file INFO mà skills/.../download.sh ghi ("INFO <tên> | <trang> | <độ dài>"); không có → undefined. */
+export function readVideoTitle(infoFile: string): string | undefined {
   try {
-    for (const extra of attempts) {
-      try {
-        const { stdout } = await execFileAsync("yt-dlp", [...base, ...extra, link], { timeout: 90_000 });
-        const title = stdout.trim().split("\n").pop();
-        if (title) return title;
-      } catch {
-        // thử cách tiếp theo
-      }
-    }
-  } finally {
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    const line = fs.readFileSync(infoFile, "utf-8").split("\n").find((l) => l.startsWith("INFO "));
+    if (!line) return undefined;
+    // Tên có thể chứa " | " → bỏ 2 trường cuối (trang, độ dài).
+    const fields = line.slice(5).split(" | ");
+    const title = (fields.length > 2 ? fields.slice(0, -2) : fields.slice(0, 1)).join(" | ").trim();
+    return title && title !== "NA" ? title : undefined;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /** ms → "m:ss" (≥ 1 giờ: "h:mm:ss"). */
@@ -194,6 +170,11 @@ export class RecapWorker {
   private stopMode: "drain" | "now" | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private wake: (() => void) | null = null;
+  /** Mã của tiến trình này (bot điều phối phân biệt 2 tiến trình cùng workerId). */
+  private readonly instance = randomUUID().replace(/-/g, "");
+  private dupWarnedAt = 0;
+  /** Đang thoát êm → heartbeat cuối báo `bye` (bản khởi động lại nhận việc ngay). */
+  private leaving = false;
 
   constructor(private readonly opts: RecapWorkerOptions) {
     this.heartbeatMs = opts.heartbeatMs ?? 30_000;
@@ -221,7 +202,7 @@ export class RecapWorker {
     } finally {
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
-      await this.sendHeartbeat().catch(() => {});
+      await this.goodbye().catch(() => {});
     }
   }
 
@@ -242,10 +223,60 @@ export class RecapWorker {
       if (this.ready !== "ok" && before !== this.ready) this.log(`máy chưa sẵn sàng recap (${this.ready}) — chưa nhận việc.`);
     }
     if (this.ready !== "ok") return "skipped";
-    const res = await this.request("POST", "/dist/lease", { workerId: this.opts.workerId, providers: [RECAP_PROVIDER], kinds: [RECAP_KIND] });
-    if (res.status === 204 || res.status === 409) return "idle";
+    const res = await this.request("POST", "/dist/lease", { workerId: this.opts.workerId, ...this.identity(), providers: [RECAP_PROVIDER], kinds: [RECAP_KIND] });
+    if (res.status === 409) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (body.error === "duplicate_worker") this.warnDuplicate(body.message);
+      return "idle";
+    }
+    if (res.status === 204) return "idle";
     if (!res.ok) throw new Error(`lease lỗi HTTP ${res.status}: ${await res.text()}`);
     return this.process((await res.json()) as LeasedTask);
+  }
+
+  /** Thoát êm: heartbeat cuối kèm `bye` — bot điều phối quên tiến trình này, bản khởi động lại nhận (lại) việc ngay. */
+  async goodbye(): Promise<void> {
+    this.leaving = true;
+    await this.sendHeartbeat();
+  }
+
+  /** Mã tiến trình + tên máy gửi kèm lease / heartbeat. */
+  private identity(): { instance: string; host: string; bye?: true } {
+    return { instance: this.instance, host: os.hostname(), ...(this.leaving ? { bye: true as const } : {}) };
+  }
+
+  private warnDuplicate(message?: string): void {
+    if (Date.now() - this.dupWarnedAt < 10 * 60_000) return;
+    this.dupWarnedAt = Date.now();
+    this.log(`⚠️ ${message ?? "trùng RECAP_WORKER_ID với 1 tiến trình khác"} — không nhận việc tới khi tiến trình kia dừng.`);
+  }
+
+  /**
+   * <workDir>/cookies-dead/<workerId>.json: site → lúc phát hiện cookies hết phiên + đã báo admin chưa.
+   * RIÊNG từng worker (luồng) — các luồng 1 máy dùng chung workDir nhưng mỗi luồng 1 bộ cookies.
+   */
+  private deadFile(): string {
+    return path.join(this.opts.workDir, "cookies-dead", `${this.opts.workerId.replace(/[^A-Za-z0-9_.-]/g, "-")}.json`);
+  }
+
+  private readDead(): Partial<Record<CookieSite, { at: number; notified: boolean }>> {
+    try {
+      return JSON.parse(fs.readFileSync(this.deadFile(), "utf-8")) as Partial<Record<CookieSite, { at: number; notified: boolean }>>;
+    } catch {
+      return {};
+    }
+  }
+
+  private writeDead(site: CookieSite, v: { at: number; notified: boolean } | null): void {
+    const all = this.readDead();
+    if (v) all[site] = v;
+    else delete all[site];
+    try {
+      fs.mkdirSync(path.dirname(this.deadFile()), { recursive: true });
+      fs.writeFileSync(this.deadFile(), JSON.stringify(all));
+    } catch (err) {
+      this.log(`không ghi được trạng thái cookies: ${err instanceof Error ? err.message : err}`);
+    }
   }
 
   private async process(task: LeasedTask): Promise<"done" | "failed" | "cancelled"> {
@@ -253,6 +284,8 @@ export class RecapWorker {
     const taskDir = path.join(this.opts.workDir, "tasks", task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_"));
     /** Worker bị dừng giữa chừng → giữ thư mục để khởi động lại làm tiếp. */
     let keepDir = false;
+    /** download.sh ghi dòng INFO vào đây (ngoài thư mục việc — skill dọn thư mục việc trước khi xong). */
+    const infoFile = path.join(this.opts.workDir, "info", `${task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_")}.txt`);
     const startedAt = Date.now();
     /** Log tiến trình 1 việc: "[taskId +m:ss] bước". */
     const step = (msg: string) => this.log(`[${task.taskId} +${elapsed(Date.now() - startedAt)}] ${msg}`);
@@ -263,11 +296,11 @@ export class RecapWorker {
           ? `🔁 làm tiếp việc dở (worker vừa khởi động lại): ${payload.link}${fs.existsSync(taskDir) ? " — dùng lại thư mục làm việc cũ" : " — không còn thư mục cũ, làm lại từ đầu"}`
           : `▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
       );
-      this.progress("video_title", payload.link);
-      const videoTitle = await (this.opts.videoTitle ?? defaultVideoTitle)(payload.link, this.opts.cookieFiles);
-      step(`tiêu đề video: ${videoTitle ?? "(không lấy được)"}`);
-      const r = await this.runWithCookies(task.taskId, payload, taskDir, videoTitle, step);
+      const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step);
       if (this.current?.cancelled) throw new CancelledError("bị dừng");
+      // Tiêu đề video: download.sh ghi dòng INFO lúc tải (không gọi yt-dlp riêng — bớt 1 lượt gọi YouTube / việc).
+      const videoTitle = readVideoTitle(infoFile);
+      step(`tiêu đề video: ${videoTitle ?? "(không lấy được)"}`);
       const bytes = (await fs.promises.stat(r.video).catch(() => null))?.size ?? 0;
       step(`🎬 dựng xong video ${(bytes / 1e6).toFixed(1)} MB${r.costUsd !== undefined ? ` (≈ $${r.costUsd.toFixed(2)} quy đổi, Claude ${r.minutes} phút)` : ""} — nộp cho bot điều phối...`);
       this.progress("uploading_result");
@@ -308,19 +341,22 @@ export class RecapWorker {
       return "failed";
     } finally {
       this.current = null;
-      if (!keepDir) await fs.promises.rm(taskDir, { recursive: true, force: true }).catch(() => {});
+      if (!keepDir) {
+        await fs.promises.rm(taskDir, { recursive: true, force: true }).catch(() => {});
+        await fs.promises.rm(infoFile, { force: true }).catch(() => {});
+      }
     }
   }
 
   /**
-   * Chạy recap (tải không cookie trước — file cookies hết hạn cũng cứ chạy); yt-dlp vẫn đòi đăng nhập → đợi cookies mới rồi chạy
+   * Chạy recap (file cookies hết hạn cũng cứ chạy — skill thử thêm không cookie); yt-dlp vẫn đòi đăng nhập → đợi cookies mới rồi chạy
    * lại từ đầu với lượt Claude mới (turnPrefix r<k>).
    */
   private async runWithCookies(
     taskId: string,
     payload: RecapTaskPayload,
     taskDir: string,
-    videoTitle: string | undefined,
+    infoFile: string,
     step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
   ): Promise<RecapRunResult> {
     const cookies = this.opts.cookies ?? defaultCookies(this.opts.cookieFiles);
@@ -328,50 +364,73 @@ export class RecapWorker {
     // Số lần chạy lại (sau khi thay cookies) lưu trong thư mục việc → khởi động lại không dùng lại lượt Claude đã hỏng.
     const roundFile = path.join(taskDir, ".round");
     const savedRound = Number(await fs.promises.readFile(roundFile, "utf-8").catch(() => "0")) || 0;
+    // Cookies của site đã biết là hết phiên (lần trước bị đòi đăng nhập) mà chưa được thay → đợi luôn, không mở lượt Claude
+    // chỉ để thất bại sau ~30 giây.
+    if (site) {
+      const dead = this.readDead()[site];
+      if (dead && cookies.renewedSince(site, dead.at)) this.writeDead(site, null);
+      else if (dead) {
+        await this.waitForCookies(taskId, site, payload.link, `đã hết phiên từ ${new Date(dead.at).toLocaleString("vi-VN", { hour12: false })}, chưa mở Claude`, step, dead);
+      }
+    }
     for (let round = savedRound; ; round++) {
       if (round > savedRound) {
         await fs.promises.mkdir(taskDir, { recursive: true });
         await fs.promises.writeFile(roundFile, String(round));
       }
-      this.progress("recapping", videoTitle ?? payload.link);
+      this.progress("recapping", payload.link);
       step(round ? `chạy lại recap (lần ${round + 1}, lượt Claude mới) sau khi có cookies mới...` : "bắt đầu recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, dựng video (Claude)...");
       try {
-        const env = this.opts.cookieFiles ? cookieFilesEnv(this.opts.cookieFiles) : undefined;
-        return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), ...(env ? { env } : {}) });
+        const env = { ...(this.opts.cookieFiles ? cookieFilesEnv(this.opts.cookieFiles) : {}), RECAP_VIDEO_INFO_FILE: infoFile };
+        return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), env });
       } catch (err) {
         if (this.current?.cancelled) throw new CancelledError("bị dừng");
         const gone = err instanceof RecapNoOutputError ? videoUnavailableReason(err.answer) : null;
         if (gone) throw new VideoUnavailableError(`video gốc không còn tải được: ${gone}`);
         const failSite = err instanceof RecapNoOutputError ? cookies.failureSite(payload.link, err.answer) : null;
         if (!failSite) throw err;
-        await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập", step);
+        // Ghi lại: việc sau cùng site đợi cookies luôn (kể cả sau khi worker khởi động lại).
+        const dead = { at: Date.now(), notified: false };
+        this.writeDead(failSite, dead);
+        await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập", step, dead);
       }
     }
   }
 
-  /** Báo admin 1 lần rồi đợi tới khi file cookies của `site` được thay (mới hơn lúc bắt đầu đợi) và còn hạn. */
+  /**
+   * Báo admin (1 lần cho mỗi lần hết phiên — `dead.notified`) rồi đợi tới khi file cookies của `site` được thay (mới hơn lúc
+   * phát hiện hết phiên) và còn hạn.
+   */
   private async waitForCookies(
     taskId: string,
     site: CookieSite,
     link: string,
     reason: string,
     step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
+    dead?: { at: number; notified: boolean },
   ): Promise<void> {
     const cookies = this.opts.cookies ?? defaultCookies(this.opts.cookieFiles);
-    const since = Date.now();
+    const started = Date.now();
+    const since = dead?.at ?? started;
     this.progress("waiting_cookies", `${site}: ${link}`);
     step(`⏸ cookies ${site} hết phiên (${reason}) — đợi cookies mới...`);
-    try {
-      await this.opts.onCookiesNeeded?.({ workerId: this.opts.workerId, taskId, site, link, reason });
-    } catch (err) {
-      this.log(`không báo được cần cookies: ${err instanceof Error ? err.message : err}`);
+    if (!dead?.notified) {
+      try {
+        await this.opts.onCookiesNeeded?.({ workerId: this.opts.workerId, taskId, site, link, reason });
+        if (dead) this.writeDead(site, { ...dead, notified: true });
+      } catch (err) {
+        this.log(`không báo được cần cookies: ${err instanceof Error ? err.message : err}`);
+      }
     }
     const pollMs = this.opts.cookiePollMs ?? 10_000;
     for (;;) {
       // Dừng worker (cả "now") → trả việc ngay; bot điều phối huỷ việc → bỏ.
       if (this.stopMode) throw new CookieWaitAbortedError(`worker dừng khi đang đợi cookies ${site} mới`);
       if (this.current?.cancelled) throw new CancelledError("bị dừng khi đang đợi cookies");
-      if (cookies.renewedSince(site, since)) break;
+      if (cookies.renewedSince(site, since)) {
+        this.writeDead(site, null);
+        break;
+      }
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, pollMs);
         this.wake = () => {
@@ -381,7 +440,7 @@ export class RecapWorker {
       });
       this.wake = null;
     }
-    step(`▶️ đã có cookies ${site} mới sau ${elapsed(Date.now() - since)} đợi — chạy lại recap.`);
+    step(`▶️ đã có cookies ${site} mới sau ${elapsed(Date.now() - started)} đợi — chạy recap.`);
   }
 
   /** Đánh thức ngay vòng đợi (vd vừa nhận file cookies mới qua bot). */
@@ -406,9 +465,10 @@ export class RecapWorker {
       task: cur ? { taskId: cur.taskId, phase: cur.phase, progressAt: cur.progressAt, detail: cur.detail } : undefined,
       providers: { [RECAP_PROVIDER]: paused ? `limited:${new Date(this.pausedUntil).toLocaleTimeString()}` : this.ready },
     };
-    const res = await this.request("POST", "/dist/heartbeat", { workerId: this.opts.workerId, info, ...(cur ? { taskId: cur.taskId, leaseToken: cur.leaseToken } : {}) });
+    const res = await this.request("POST", "/dist/heartbeat", { workerId: this.opts.workerId, ...this.identity(), info, ...(cur ? { taskId: cur.taskId, leaseToken: cur.leaseToken } : {}) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { cancel?: boolean };
+    const body = (await res.json()) as { cancel?: boolean; duplicate?: { message?: string } };
+    if (body.duplicate) this.warnDuplicate(body.duplicate.message);
     if (cur && body.cancel && this.current === cur && !cur.cancelled) {
       cur.cancelled = true;
       this.log(`bot điều phối yêu cầu dừng việc ${cur.taskId} (recap đang chạy sẽ bỏ kết quả).`);

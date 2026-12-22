@@ -115,9 +115,9 @@ export function splitFilmTitle(raw: string): { title: string; episode: string } 
   return { title: rest, episode };
 }
 
-/** So tên phim: bỏ nhãn [Tập …] ở đầu, khác biệt hoa/thường, khoảng trắng, dạng Unicode (NFC). */
+/** So tên phim: bỏ nhãn [Tập …] ở đầu, khác biệt hoa/thường, dạng Unicode (NFC) và mọi khoảng trắng (gõ thiếu/thừa dấu cách: "1 câu" = "1câu"). */
 export function sameFilmTitle(a: string, b: string): boolean {
-  const norm = (s: string) => splitFilmTitle(s).title.toLocaleLowerCase("vi").replace(/\s+/g, " ").trim();
+  const norm = (s: string) => splitFilmTitle(s).title.toLocaleLowerCase("vi").replace(/\s+/g, "");
   return norm(a) === norm(b);
 }
 

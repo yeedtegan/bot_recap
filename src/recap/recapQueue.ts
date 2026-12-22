@@ -10,7 +10,7 @@
  * - Thư mục làm việc storage/recap/<job>/; video thành phẩm storage/recap/<job>/recap.mp4 → chép vào thư mục phát link, gửi
  *   link xong thì XOÁ cả thư mục làm việc (chỉ còn video recap). Lỗi → giữ nguyên thư mục để tra.
  * - HÀNG ĐỢI TUẦN TỰ chung cho 2 ngôn ngữ (1 phim / lúc), lưu storage/recap-queue.json — bot restart thì chạy tiếp; job đã có recap.mp4 thì chỉ gửi link.
- * - Skill tải KHÔNG cookie trước (video công khai không cần), bị chặn mới dùng cookie — file cookies hết hạn cũng cứ chạy thử.
+ * - Skill tải bằng cookie trước, cookie thất bại mới thử không cookie (video công khai) — file cookies hết hạn cũng cứ chạy thử.
  *   Cookies Facebook / YouTube (src/cookies/siteCookies.ts) hết phiên — yt-dlp vẫn báo cần đăng nhập — thì KHÔNG báo lỗi + bỏ job: job giữ trong hàng đợi ở trạng thái chờ cookies (waitingCookies), báo 1 lần,
  *   các link khác chạy tiếp; admin gửi file cookies mới (nút "🍪 Cookies FB/YouTube") → resumeRecapAfterCookies chạy lại từ đầu.
  */

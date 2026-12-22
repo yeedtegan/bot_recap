@@ -58,6 +58,8 @@ test("parseRecapSheet: dòng liền nhau ghi lặp cùng tên (khác hoa/thườ
   );
   assert.equal(sameFilmTitle("Đại  Minh ", "đại minh"), true);
   assert.equal(sameFilmTitle("Đại Minh", "Đại Minh 2"), false);
+  // gõ thiếu dấu cách giữa các dòng cùng phim → vẫn là 1 phim
+  assert.equal(sameFilmTitle("la hét 1 câu khiên Chu Nguyên Chương sợ", "la hét 1câu khiên Chu Nguyên Chương sợ"), true);
 });
 
 test("parseCsv: ngoặc kép, dấu phẩy và xuống dòng trong ô", () => {

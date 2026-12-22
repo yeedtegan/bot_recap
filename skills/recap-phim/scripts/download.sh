@@ -3,8 +3,10 @@
 # download.sh <link> [outdir=~/Downloads]   → prints the saved file path on the last line
 #
 # - Link có &list=… chỉ tải đúng video đó (--no-playlist).
-# - Tải KHÔNG cookie trước (video công khai không cần đăng nhập). Thất bại (video riêng tư / YouTube bắt "confirm you're not
-#   a bot" trên VPS) mà máy có cookie → tải lại BẰNG cookie. Cookie: file Netscape cookies.txt, ưu tiên:
+# - Máy có cookie → tải BẰNG cookie trước (VPS hay bị YouTube bắt "confirm you're not a bot" khi không đăng nhập — lượt không
+#   cookie chắc chắn bị chặn chỉ làm IP bị đánh dấu nặng hơn); cookie thất bại (hết hạn…) → thử KHÔNG cookie (video công khai).
+#   Không có cookie → tải không cookie. YTDLP_NO_COOKIE_FIRST=1: thử không cookie trước như cũ. Cookie: file Netscape
+#   cookies.txt, ưu tiên:
 #     $YTDLP_COOKIES → link YouTube: $YT_COOKIES_FILE (recap-worker đặt = file riêng của worker) hoặc ~/.config/yt-cookies.txt
 #     | link Facebook: $FB_COOKIES_FILE hoặc ~/.config/fb-cookies.txt → ~/.config/ytdlp-cookies.txt (mọi link; bỏ qua khi
 #     đã đặt file riêng của site — nhiều worker 1 máy không dùng chung cookies)
@@ -17,8 +19,8 @@
 # - YouTube cần JS runtime: dùng deno nếu có, không thì node (--js-runtimes node).
 # - Giảm bị YouTube coi là bot: 1 lần gọi yt-dlp / lần thử (in INFO + tải chung), nghỉ giữa các request (--sleep-requests);
 #   PO Token tự dùng nếu máy cài plugin bgutil-ytdlp-pot-provider (deploy/setup-vps.sh).
-# - YTDLP_YT_COOKIES_FIRST=1 (máy có IP bị YouTube chặn hẳn khi không đăng nhập, vd VPS): link YouTube tải BẰNG cookie
-#   ngay, không thử không cookie (lượt thử chắc chắn bị chặn chỉ làm IP / tài khoản bị đánh dấu nặng hơn). Link khác giữ nguyên.
+# - RECAP_VIDEO_INFO_FILE (recap-worker đặt): ghi dòng INFO (tên | trang | độ dài) vào file này — worker lấy tiêu đề video từ
+#   đây, không gọi yt-dlp riêng để lấy tiêu đề.
 set -euo pipefail
 LINK="$1"; OUT_DIR="${2:-$HOME/Downloads}"
 if [ "$(uname)" = Darwin ]; then
@@ -68,7 +70,12 @@ fetch() {
 	out=$(yt-dlp "${OPTS[@]}" "$@" -f "bv*+ba/b" --merge-output-format mp4 -o "$OUT_DIR/reel-%(id)s.%(ext)s" \
 		--print "video:INFO %(title).120s | %(uploader)s | %(duration_string)s" \
 		--print after_move:filepath --no-simulate "$LINK") || true
-	grep '^INFO ' <<<"$out" | head -1 || true
+	local info
+	info=$(grep '^INFO ' <<<"$out" | head -1) || true
+	if [ -n "$info" ]; then
+		echo "$info"
+		[ -n "${RECAP_VIDEO_INFO_FILE:-}" ] && { mkdir -p "$(dirname "$RECAP_VIDEO_INFO_FILE")"; printf '%s\n' "$info" >"$RECAP_VIDEO_INFO_FILE"; } || true
+	fi
 	FILE=$(grep -v '^INFO ' <<<"$out" | tail -1) || true
 }
 # Tải bằng cookie; bản làm việc hỏng (khác file gốc) → khôi phục từ file gốc, thử lại 1 lần.
@@ -81,18 +88,20 @@ fetch_cookie() {
 	fi
 }
 FILE=""
-IS_YT=0
-case "$LINK" in *youtube.com*|*youtu.be*) IS_YT=1 ;; esac
-if [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ] && [ ${#COOKIE_OPTS[@]} -gt 0 ]; then
-	echo "TẢI YouTube bằng cookie luôn (YTDLP_YT_COOKIES_FIRST=1): ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
+if [ ${#COOKIE_OPTS[@]} -gt 0 ] && [ "${YTDLP_NO_COOKIE_FIRST:-0}" != 1 ]; then
+	echo "TẢI bằng cookie: ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
 	fetch_cookie
+	if [ ! -s "$FILE" ]; then
+		echo "Tải bằng cookie thất bại → thử không cookie (video công khai)" >&2
+		fetch
+	fi
 else
 	echo "TẢI không cookie..." >&2
 	fetch
-fi
-if [ ! -s "$FILE" ] && [ ${#COOKIE_OPTS[@]} -gt 0 ] && ! { [ "${YTDLP_YT_COOKIES_FIRST:-0}" = 1 ] && [ "$IS_YT" = 1 ]; }; then
-	echo "Không cookie thất bại → tải lại bằng cookie ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
-	fetch_cookie
+	if [ ! -s "$FILE" ] && [ ${#COOKIE_OPTS[@]} -gt 0 ]; then
+		echo "Không cookie thất bại → tải lại bằng cookie ${COOKIES:-trình duyệt $YTDLP_BROWSER}" >&2
+		fetch_cookie
+	fi
 fi
 [ -s "$FILE" ] || { echo "Tải thất bại: $LINK (video riêng tư / YouTube chặn IP → cần file cookie còn hạn, xem đầu script)" >&2; exit 1; }
 ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of csv=p=0 "$FILE" | tr '\n' ' '

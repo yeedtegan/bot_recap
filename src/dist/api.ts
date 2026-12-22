@@ -158,6 +158,26 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
   const workers = opts.workers ?? new WorkerRegistry();
   const maxUpload = opts.maxUploadBytes ?? 1024 * 1024 * 1024;
 
+  /** Lần cảnh báo trùng workerId gần nhất (mỗi workerId tối đa 1 lần / 10 phút trong log). */
+  const dupWarnedAt = new Map<string, number>();
+  /**
+   * Tiến trình gửi `instance` → ghi nhận; là bản TRÙNG workerId (tiến trình khác cùng tên còn sống, đến trước) → trả nội dung lỗi
+   * 409 (`error: "duplicate_worker"`), không thì null. Không gửi instance (worker cũ) → null.
+   */
+  const claim = (workerId: string, body: Record<string, unknown>): { error: string; message: string; holderHost?: string } | null => {
+    if (typeof body.instance !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(body.instance)) return null;
+    const host = typeof body.host === "string" ? body.host : undefined;
+    const c = workers.claimInstance(workerId, body.instance, host, body.bye === true);
+    if (c.ok) return null;
+    const message = `workerId "${workerId}" đang được 1 tiến trình khác dùng (máy ${c.holder?.host ?? "?"}) — tiến trình này (máy ${host ?? "?"}) không nhận việc. Đổi RECAP_WORKER_ID cho 1 trong 2.`;
+    const last = dupWarnedAt.get(workerId) ?? 0;
+    if (Date.now() - last > 10 * 60_000) {
+      dupWarnedAt.set(workerId, Date.now());
+      console.warn(`[dist] ⚠️ ${message}`);
+    }
+    return { error: "duplicate_worker", message, ...(c.holder?.host ? { holderHost: c.holder.host } : {}) };
+  };
+
   const routes = async (req: http.IncomingMessage, res: http.ServerResponse, parts: string[], query: URLSearchParams): Promise<void> => {
     const route = `${req.method} ${parts[0] ?? ""}`;
 
@@ -190,6 +210,8 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
       const kinds = Array.isArray(body.kinds) ? body.kinds.filter((k): k is string => typeof k === "string") : undefined;
       if (!providers.length) throw new HttpError(400, "Thiếu providers");
       if (!workers.canLease(workerId)) throw new HttpError(409, "Worker đang stale/offline — gửi heartbeat trước");
+      const dup = claim(workerId, body);
+      if (dup) return send(res, 409, dup);
       workers.beat(workerId, workers.get(workerId) ?? {});
       const lease = await store.lease(workerId, providers, kinds);
       if (!lease) return send(res, 204);
@@ -202,8 +224,10 @@ export function createCoordinatorHandler(opts: CoordinatorApiOptions): {
     if (route === "POST heartbeat") {
       const body = await readJson(req);
       const workerId = safeId(body.workerId, "workerId");
-      workers.beat(workerId, (body.info && typeof body.info === "object" ? body.info : {}) as WorkerInfo);
-      if (body.taskId === undefined) return send(res, 200, { ok: true, cancel: false });
+      const dup = claim(workerId, body);
+      // Bản trùng workerId: không ghi đè thông tin của tiến trình đang giữ tên (trạng thái hiển thị khỏi nhảy qua lại).
+      if (!dup) workers.beat(workerId, (body.info && typeof body.info === "object" ? body.info : {}) as WorkerInfo);
+      if (body.taskId === undefined) return send(res, 200, { ok: true, cancel: false, ...(dup ? { duplicate: dup } : {}) });
       const taskId = safeId(body.taskId, "taskId");
       return send(res, 200, await store.heartbeat(taskId, typeof body.leaseToken === "string" ? body.leaseToken : ""));
     }
