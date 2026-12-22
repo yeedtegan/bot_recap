@@ -6,6 +6,7 @@
  *   1   | <TÊN PHIM 1>         | <link phần 1>     |      |
  *       |                      | <link phần 2>     |      |        ← ô tên trống = phần tiếp của phim ở trên
  *       | <TÊN PHIM 1>         | <link phần 3>     |      |        ← trùng tên dòng phim ngay trên = vẫn là phần tiếp
+ *       | [Tập 9-12] <TÊN PHIM 1> | <link phần 4>  |      |        ← nhãn [..] đầu tên bị bỏ khi so tên = vẫn là phần tiếp
  *       | <TÊN PHIM 2>         | <link phần 1>     | phần 1 |      ← ô tên KHÁC = phim mới (STT có thể trống)
  *       | <TÊN PHIM 3>         |                   |      |        ← chưa có link → bỏ qua
  * Đọc bằng CSV công khai của Google (gviz, chỉ 1 trang theo tên) — file phải để "ai có link đều xem được". Chỉ ĐỌC, không ghi.
@@ -15,7 +16,10 @@ export interface SheetPart {
   /** Khoá cố định của link (YouTube → "yt:<id>", link khác → URL bỏ tham số theo dõi) — để không recap lại. */
   key: string;
   link: string;
+  /** Tên phim đã bỏ nhãn [Tập …] / [Phần …] / [Mùa …] ở đầu (nhãn nằm trong `episode`). */
   title: string;
+  /** Nhãn đầu ô tên của dòng này, vd "Tập 42-47", "Phần 5", "Mùa 2" ("" / không có = không ghi). */
+  episode?: string;
   /** Thứ tự phần trong phim (1-based) và số phần đã biết của phim lúc đọc. */
   partIndex: number;
   partCount: number;
@@ -95,9 +99,25 @@ function columns(header: string[]): { title: number; link: number; note: number 
 }
 
 /** CSV trang "film recap" → các phần có link, theo thứ tự dòng (ô tên trống = phần tiếp của phim ở trên). */
-/** So tên phim: bỏ khác biệt hoa/thường, khoảng trắng, dạng Unicode (NFC). */
+/** Nhãn trong ngoặc vuông ở ĐẦU ô tên: "[Tập 1-20]", "【Phần 5】", "[Mùa 2][Full]"… (có thể nhiều cặp liền nhau). */
+const LEADING_TAGS_RE = /^\s*((?:[[【][^\]】]{0,60}[\]】]\s*)+)/;
+
+/**
+ * Tách nhãn tập/phần ở đầu ô tên: "[Tập 29-37]XUYÊN KHÔNG…" → { title: "XUYÊN KHÔNG…", episode: "Tập 29-37" }.
+ * Bỏ nhãn mà không còn chữ (ô tên chỉ có nhãn) → giữ nguyên tên.
+ */
+export function splitFilmTitle(raw: string): { title: string; episode: string } {
+  const s = raw.normalize("NFC").trim();
+  const m = LEADING_TAGS_RE.exec(s);
+  const rest = m ? s.slice(m[0].length).trim() : s;
+  if (!m || !rest) return { title: s, episode: "" };
+  const episode = [...m[1].matchAll(/[[【]([^\]】]*)[\]】]/g)].map((x) => x[1].trim()).filter(Boolean).join(" ");
+  return { title: rest, episode };
+}
+
+/** So tên phim: bỏ nhãn [Tập …] ở đầu, khác biệt hoa/thường, khoảng trắng, dạng Unicode (NFC). */
 export function sameFilmTitle(a: string, b: string): boolean {
-  const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g, " ").trim();
+  const norm = (s: string) => splitFilmTitle(s).title.toLocaleLowerCase("vi").replace(/\s+/g, " ").trim();
   return norm(a) === norm(b);
 }
 
@@ -106,14 +126,18 @@ export function parseRecapSheet(csv: string): SheetPart[] {
   const headerAt = rows.findIndex((r) => r.some((c) => /link/i.test(c)));
   const col = columns(headerAt >= 0 ? rows[headerAt] : []);
   const films: { title: string; parts: Omit<SheetPart, "partIndex" | "partCount" | "title">[] }[] = [];
+  let episode = "";
   let film: (typeof films)[number] | null = null;
   rows.forEach((r, i) => {
     if (i <= headerAt) return;
     const title = (r[col.title] ?? "").trim();
     const link = (r[col.link] ?? "").trim();
-    // Ô tên trống, hoặc trùng tên phim ngay trên (ghi lặp tên mỗi dòng) → phần tiếp; tên khác → phim mới.
+    // Ô tên trống, hoặc trùng tên phim ngay trên (ghi lặp tên mỗi dòng, kể cả khác nhãn [Tập …] đầu tên) → phần tiếp;
+    // tên khác → phim mới. Ô tên trống thì không có nhãn tập riêng.
+    const split = splitFilmTitle(title);
+    episode = title ? split.episode : "";
     if (title && !(film && sameFilmTitle(title, film.title))) {
-      film = { title, parts: [] };
+      film = { title: split.title, parts: [] };
       films.push(film);
     }
     if (!isLink(link)) return;
@@ -121,13 +145,14 @@ export function parseRecapSheet(csv: string): SheetPart[] {
       film = { title: "", parts: [] };
       films.push(film);
     }
-    film.parts.push({ key: linkKey(link), link, note: (r[col.note] ?? "").trim(), row: i + 1 });
+    film.parts.push({ key: linkKey(link), link, ...(episode ? { episode } : {}), note: (r[col.note] ?? "").trim(), row: i + 1 });
   });
   return films.flatMap((f) => f.parts.map((p, k) => ({ ...p, title: f.title, partIndex: k + 1, partCount: f.parts.length })));
 }
 
-/** Nhãn cho tin nhắn: phim nhiều link → "phần k" (theo thứ tự link trên sheet, không ghi tập cụ thể); 1 link → "". */
-export function partLabel(part: Pick<SheetPart, "partIndex" | "partCount">): string {
+/** Nhãn cho tin nhắn: dòng có nhãn [Tập …] → nhãn đó; phim nhiều link → "phần k" (theo thứ tự link trên sheet); 1 link → "". */
+export function partLabel(part: Pick<SheetPart, "partIndex" | "partCount" | "episode">): string {
+  if (part.episode) return part.episode;
   return part.partCount > 1 ? `phần ${part.partIndex}` : "";
 }
 
@@ -137,7 +162,8 @@ export function recapHints(part: SheetPart): string {
     part.partCount > 1
       ? `phần ${part.partIndex}/${part.partCount} đã biết của phim (${part.partIndex < part.partCount ? "còn phần sau trong danh sách" : "phần cuối đã có trong danh sách — chỉ coi là hết phim nếu diễn biến khép lại"})`
       : "phim chỉ có 1 link trong danh sách";
-  return `tên phim "${part.title || "(chưa ghi)"}"; ${pos}${part.note ? `; ghi chú: ${part.note}` : ""}.`;
+  const ep = part.episode ? `; nhãn trên sheet: "${part.episode}"` : "";
+  return `tên phim "${part.title || "(chưa ghi)"}"; ${pos}${ep}${part.note ? `; ghi chú: ${part.note}` : ""}.`;
 }
 
 /** Tải + đọc trang danh sách phim. */

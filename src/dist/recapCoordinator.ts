@@ -33,6 +33,8 @@ export interface RecapItem {
   key: string;
   link: string;
   title: string;
+  /** Nhãn [Tập …] đầu ô tên trên sheet (xem SheetPart.episode). */
+  episode?: string;
   partIndex: number;
   partCount: number;
   note: string;
@@ -76,7 +78,7 @@ export interface RecapSheetOptions {
 }
 
 /** Tin nhắn kết quả: "🎬 Phim <tên> phần <k>: <link>" (phim 1 link: "🎬 Phim <tên>: <link>"). */
-export function recapDoneMessage(item: Pick<RecapItem, "title" | "partIndex" | "partCount" | "url" | "videoTitle">): string {
+export function recapDoneMessage(item: Pick<RecapItem, "title" | "episode" | "partIndex" | "partCount" | "url" | "videoTitle">): string {
   const label = partLabel(item);
   return `🎬 Phim ${item.title || item.videoTitle || "(chưa có tên)"}${label ? ` ${label}` : ""}: ${item.url}`;
 }
@@ -200,7 +202,7 @@ export class RecapSheetDispatcher {
     const tasks = items.map((it) => {
       // Số phần đã biết của phim có thể tăng khi đọc lại sheet → gợi ý theo lần đọc mới nhất.
       const p = byKey.get(it.key);
-      if (p) Object.assign(it, { title: p.title, partIndex: p.partIndex, partCount: p.partCount, note: p.note, row: p.row });
+      if (p) Object.assign(it, { title: p.title, episode: p.episode, partIndex: p.partIndex, partCount: p.partCount, note: p.note, row: p.row });
       this.state.items[it.key] = it;
       const payload: RecapTaskPayload = { link: it.link, lang: this.lang, extra: "", hints: recapHints(it) };
       return {

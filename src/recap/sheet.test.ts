@@ -71,6 +71,41 @@ test("linkKey: cùng video YouTube nhiều dạng link → cùng khoá", () => {
   assert.equal(linkKey("https://www.facebook.com/reel/123/?mibextid=xyz#top"), "facebook.com/reel/123");
 });
 
+test("parseRecapSheet: nhãn [Tập …] / [Phần …] / [Mùa …] đầu tên bị bỏ khi gộp, giữ làm nhãn tập của dòng", () => {
+  const A = "XUYÊN KHÔNG LÀM THIẾU GIA ĂN CHƠI khi kẻ ngốc cả gan đòi làm phò mã Đại Đường";
+  const B = "XUYÊN KHÔNG LÀM HOÀNG TÔN ĐẠI MINH làm binh biến khiến Chu Nguyên Chương thán phục";
+  const csv = [
+    `"STT","Danh sách film recap","Link các phần/tập","Note"`,
+    `"1","[Tập 1-16] ${A}","https://www.youtube.com/watch?v=aaaaaaaaaa1",""`,
+    `"","[Tập 42-47]${A}","https://www.youtube.com/watch?v=aaaaaaaaaa2",""`,
+    `"","","https://www.youtube.com/watch?v=aaaaaaaaaa3",""`,
+    `"","【Tập 115~118】 ${A.toLowerCase()}","https://www.youtube.com/watch?v=aaaaaaaaaa4",""`,
+    `"2","[Phần 5] ${B}","https://www.youtube.com/watch?v=bbbbbbbbbb1",""`,
+    `"","[Phần 6][Full] ${B}","https://www.youtube.com/watch?v=bbbbbbbbbb2",""`,
+    `"3","[Mùa 1] PHIM KHÁC","https://www.youtube.com/watch?v=cccccccccc1",""`,
+    `"4","[Tập 1]","https://www.youtube.com/watch?v=dddddddddd1",""`,
+  ].join("\n");
+  const parts = parseRecapSheet(csv);
+  assert.deepEqual(
+    parts.map((p) => [p.key.slice(3), p.partIndex, p.partCount, p.title === A ? "A" : p.title === B ? "B" : p.title, p.episode ?? ""]),
+    [
+      ["aaaaaaaaaa1", 1, 4, "A", "Tập 1-16"],
+      ["aaaaaaaaaa2", 2, 4, "A", "Tập 42-47"],
+      ["aaaaaaaaaa3", 3, 4, "A", ""],
+      ["aaaaaaaaaa4", 4, 4, "A", "Tập 115~118"],
+      ["bbbbbbbbbb1", 1, 2, "B", "Phần 5"],
+      ["bbbbbbbbbb2", 2, 2, "B", "Phần 6 Full"],
+      ["cccccccccc1", 1, 1, "PHIM KHÁC", "Mùa 1"],
+      // Ô tên chỉ có nhãn → giữ nguyên làm tên.
+      ["dddddddddd1", 1, 1, "[Tập 1]", ""],
+    ],
+  );
+  assert.equal(sameFilmTitle(`[Tập 1-20] ${A}`, `[Tập 29-37]${A}`), true);
+  assert.equal(partLabel(parts[1]), "Tập 42-47");
+  assert.equal(partLabel(parts[2]), "phần 3");
+  assert.match(recapHints(parts[1]), /^tên phim "XUYÊN KHÔNG LÀM THIẾU GIA.*"; phần 2\/4 .*còn phần sau.*; nhãn trên sheet: "Tập 42-47"/);
+});
+
 test("partLabel: phim nhiều link → phần k (không ghi tập); 1 link → trống", () => {
   assert.equal(partLabel({ partIndex: 2, partCount: 2 }), "phần 2");
   assert.equal(partLabel({ partIndex: 1, partCount: 3 }), "phần 1");
