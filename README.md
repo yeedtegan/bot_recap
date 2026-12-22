@@ -20,6 +20,46 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
   - Tra nhiều link một lần: `POST /dist/recap/lookup` với body `{"links": ["…", "…"]}` (tối đa 500) → `{"results": [...]}`
     cùng thứ tự; mỗi mục giống kết quả tra 1 link (chưa có trong sổ → `found: false`; link sai → `error`).
 
+## Upload YouTube (chạy tay trên máy bot điều phối)
+
+`npm run youtube-upload` (`scripts/youtube-upload.ts`):
+1. Đọc sheet từ trên xuống, ghép link recap trong sổ `storage/recap-sheet/state.json`, ghi
+   `storage/youtube-upload/danh-sach.csv`: tên phim, phần (thứ tự trong sheet), link gốc, link recap, trạng thái, link YouTube,
+   danh sách phát.
+2. Phim **đủ tập** (mọi link của phim trên sheet đã recap xong): tạo danh sách phát (1 lần cho mỗi tên phim), upload các phần chưa
+   upload theo thứ tự (`<Tên phim> | Phần k`, chế độ `YT_PRIVACY`, mặc định public) rồi thêm vào danh sách phát. Sheet thêm phần
+   mới sau này thì upload tiếp vào cùng danh sách phát.
+3. Sổ `storage/youtube-upload/state.json` đánh dấu video đã upload, nên chạy lại không upload lại.
+
+Tham số: `--dry-run` (chỉ ghi danh sách và in kế hoạch), `--limit N` (upload tối đa N video lần này).
+
+Cài lần đầu:
+1. Google Cloud Console: tạo dự án, bật **YouTube Data API v3**. Màn hình đồng ý OAuth: loại External, thêm tài khoản sở hữu kênh
+   vào Test users, rồi **Publish app** (để Testing thì refresh token hết hạn sau 7 ngày).
+2. Tạo OAuth client loại **Desktop app**, ghi `YT_CLIENT_ID`, `YT_CLIENT_SECRET` vào `.env`.
+3. `npm run youtube-upload -- --auth`, mở link in ra, đăng nhập tài khoản sở hữu kênh. Chạy trên VPS thì mở đường hầm từ máy có
+   trình duyệt trước: `ssh -L 8765:127.0.0.1:8765 <vps>`. Chép dòng `YT_REFRESH_TOKEN=…` vào `.env`.
+
+Giới hạn của YouTube:
+- Hạn mức mặc định 10.000 đơn vị/ngày, mỗi video tốn 1.600, nên khoảng **6 video/ngày**. Hết hạn mức thì script dừng, hôm sau chạy
+  lại để làm tiếp. Muốn nhiều hơn thì xin tăng hạn mức trong Google Cloud.
+- Dự án chưa qua kiểm duyệt (audit) của YouTube: video upload qua API bị **khoá ở chế độ riêng tư** dù gửi public. Bật công khai
+  tay trong YouTube Studio, hoặc nộp đơn kiểm duyệt cho dự án.
+
+### Upload bằng Claude qua trình duyệt (YouTube Studio)
+
+Skill `skills/youtube-studio-upload`: Claude mở YouTube Studio trong trình duyệt đã đăng nhập kênh, upload từng phần, tạo hoặc chọn
+danh sách phát, để công khai, rồi ghi sổ. Cách này không bị giới hạn ~6 video/ngày và không bị khoá riêng tư như API. Dùng chung sổ
+`storage/youtube-upload/state.json` với cách API, nên dù upload bằng cách nào cũng không bị trùng.
+- Lệnh skill dùng (chạy trên máy bot điều phối, hoặc qua `ssh`):
+  - `npm run -s youtube-upload -- --next-json [--limit N]`: JSON các phần cần upload (tiêu đề, mô tả, danh sách phát, link recap).
+  - `npm run -s youtube-upload -- --mark <key> --video-id <id> [--playlist-id <PL…>]`: ghi phần đã upload.
+- Chạy trên máy có trình duyệt (vd Mac), không chạy trên VPS. Cần một công cụ trình duyệt chọn được file:
+  Playwright MCP (`claude mcp add playwright -- npx @playwright/mcp@latest --browser chrome --user-data-dir ~/.config/yt-studio-chrome`,
+  lần đầu tự đăng nhập Google trong cửa sổ đó) hoặc Claude in Chrome kèm computer use.
+- Cài skill cho Claude Code trên máy đó: `ln -s <repo>/skills/youtube-studio-upload ~/.claude/skills/`, rồi nói với Claude
+  "upload các phim đủ tập lên YouTube" (cho Claude địa chỉ ssh của VPS bot).
+
 ## Tài khoản Claude
 
 Bot điều phối recap **tự chia tài khoản Claude** cho các recap-worker, không dùng kho của bot cũ:
@@ -55,7 +95,8 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 | `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
-| `skills/` | skill `recap-phim`, `recap-reel-en` (SKILL.md, references, scripts, nhạc) |
+| `src/youtube/` | `uploadPlan.ts` (sheet + sổ recap → danh sách, phim đủ tập), `youtubeApi.ts` (YouTube Data API: upload, danh sách phát) |
+| `skills/` | skill `recap-phim`, `recap-reel-en` (SKILL.md, references, scripts, nhạc), `youtube-studio-upload` (upload qua YouTube Studio) |
 | `deploy/` | `deploy.sh`, `setup-vps.sh`, `run-recap.sh` (chạy tay ngoài bot, có ghi chi phí) |
 
 ## Lệnh
@@ -63,6 +104,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 ```bash
 npm run typecheck
 npm test                        # node:test (tsx --test 'src/**/*.test.ts')
+npm run youtube-upload -- --dry-run   # danh sách phim + link recap, kế hoạch upload YouTube
 ```
 
 Phải khởi động lại bot / worker để nhận code hoặc skill mới.
