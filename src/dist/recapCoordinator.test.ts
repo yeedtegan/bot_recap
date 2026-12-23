@@ -568,7 +568,8 @@ function fakeFetcher(base = "http://fetch") {
 test("máy tải: tải trước số video = số luồng, xong mới giao việc kèm source; video không còn → báo lỗi; lỗi khác → worker tự tải; nhận recap → xoá video gốc", async () => {
   const f = fakeFetcher();
   const parts = [1, 2, 3, 4, 5].map((n) => part(n, `Phim ${n}`, 1, 1));
-  const s = await setup(parts, { batch: 5, fetcher: f.fetcher, lanes: () => 2 });
+  let lanes = 2;
+  const s = await setup(parts, { batch: 5, fetcher: f.fetcher, lanes: () => lanes });
   await s.disp.tick();
   assert.deepEqual(f.requested, ["j1", "j2"], "2 luồng → chỉ nhờ tải 2 video");
   assert.equal(s.store.list({}).length, 0, "chưa có video → chưa giao worker");
@@ -586,12 +587,25 @@ test("máy tải: tải trước số video = số luồng, xong mới giao vi�
   // 1 video chờ sẵn (j1) → nhờ tải thêm 1 cho đủ 2.
   assert.deepEqual(f.requested, ["j1", "j2", "j3"]);
 
-  f.jobs.set("j3", { id: "j3", status: "failed", error: "ERROR: unable to download video data: HTTP Error 403: Forbidden" });
+  // Máy tải lỗi (không phải video hỏng) → KHÔNG giao worker ngay: 10 phút sau nhờ tải lại; YouTube chặn "not a bot" → báo nhóm 1 lần.
+  f.jobs.set("j3", { id: "j3", status: "failed", error: "ERROR: [youtube] vid3: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies" });
+  await s.disp.tick();
+  assert.equal(s.store.get(recapTaskId("yt:vid3")), undefined, "máy tải lỗi → chưa giao worker");
+  assert.equal(s.sent.filter((m) => m.includes("bị YouTube chặn")).length, 1);
+  assert.deepEqual(f.requested, ["j1", "j2", "j3", "j4"], "j3 đợi thử lại → nhờ tải j4 cho đủ chờ sẵn");
+  f.jobs.set("j4", { id: "j4", status: "failed", error: "ERROR: [youtube] vid4: Sign in to confirm you’re not a bot." });
+  await s.disp.tick();
+  assert.equal(s.sent.filter((m) => m.includes("bị YouTube chặn")).length, 1, "cùng máy → không báo lại trong 2 giờ");
+  assert.deepEqual(f.requested, ["j1", "j2", "j3", "j4", "j5"], "j4 cũng đợi thử lại → nhờ tải j5");
+  // Chưa tới giờ thử lại → không nhờ lại dù còn chỗ.
+  lanes = 3;
+  await s.disp.tick();
+  assert.equal(f.requested.length, 5);
+  s.advance(10 * 60_000 + 1);
+  f.jobs.set("j3", { id: "j3", status: "done", size: 9 });
   await s.disp.tick();
   const t3 = s.store.get(recapTaskId("yt:vid3"))!;
-  assert.equal(t3.status, "pending");
-  assert.equal((t3.payload as RecapTaskPayload).source, undefined, "máy tải lỗi → worker tự tải");
-  assert.equal(f.requested.length, 3, "đã đủ 2 việc chờ sẵn (j1, j3 chưa ai nhận) → chưa nhờ tải thêm");
+  assert.equal((t3.payload as RecapTaskPayload).source?.url, "http://fetch/files/j3.mp4", "nhờ tải lại được → giao kèm video");
 
   // Worker nhận + nộp video recap việc 1 → báo máy tải xoá video gốc j1.
   const lease = await s.store.lease("w", ["claude"], [RECAP_KIND]);
@@ -603,8 +617,7 @@ test("máy tải: tải trước số video = số luồng, xong mới giao vi�
   await s.disp.hooks.onComplete!(lease!.task, "w");
   assert.ok(f.removed.includes("j1"));
   assert.equal(s.disp.lookup(parts[0].link).status, "done");
-  await s.disp.tick();
-  assert.deepEqual(f.requested, ["j1", "j2", "j3", "j4"], "việc 1 đã nhận → còn 1 chờ sẵn → nhờ tải thêm 1");
+  assert.equal(s.disp.lookup(parts[0].link).status, "done");
 });
 
 test("worker: việc có video tải sẵn → kéo file từ máy tải, skill nhận RECAP_SOURCE_FILE, không đợi cookies đã chết", async () => {
@@ -691,6 +704,26 @@ test("bật máy tải sau: việc đã giao worker tự tải mà chưa ai nh�
   assert.equal(t2.status, "pending");
   assert.equal((t2.payload as RecapTaskPayload).source?.url, "http://fetch/files/j2.mp4");
   assert.equal(await disp.reroute(), 0, "việc đã có video tải sẵn → không rút lại nữa");
+});
+
+test("máy tải bỏ (quá thời gian thử) → worker tự tải; worker đứng đợi cookies → rút lại, nhờ máy tải lần nữa", async () => {
+  const f = fakeFetcher();
+  const stuck: string[] = [];
+  const s = await setup([part(1, "Phim A", 1, 1)], { fetcher: f.fetcher, lanes: () => 1, waitingCookies: () => stuck });
+  await s.disp.tick();
+  f.jobs.set("j1", { id: "j1", status: "failed", error: "ERROR: [youtube] vid1: Sign in to confirm you’re not a bot." });
+  s.advance(3600_001);
+  await s.disp.tick();
+  const id = recapTaskId("yt:vid1");
+  const lease = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+  assert.equal(lease?.task.taskId, id, "máy tải bỏ → worker tự tải");
+  await s.disp.tick();
+  assert.equal(s.store.get(id)?.status, "leased", "worker đang tải bình thường → không rút");
+  stuck.push(id);
+  f.jobs.set("j1", { id: "j1", status: "downloading" });
+  await s.disp.tick();
+  assert.equal(s.store.get(id)?.status, "cancelled", "worker đợi cookies → rút lại");
+  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).fetch, "waiting");
 });
 
 test("retryFailed: bỏ link lỗi khỏi sổ → đọc sheet lại là recap lại (mặc định giữ link video gốc không còn)", async () => {

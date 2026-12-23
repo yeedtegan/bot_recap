@@ -17,6 +17,10 @@ test("formatLookup: xong → link recap; đang làm / máy tải / chờ; lỗi;
   assert.match(formatLookup({ ...base, status: "queued", task: "leased" }), /⏳ Chưa xong — worker đang recap/);
   assert.match(formatLookup({ ...base, status: "queued", task: "pending" }), /chờ worker nhận/);
   assert.match(formatLookup({ ...base, status: "queued", fetch: "waiting" }), /máy tải đang tải video gốc/);
+  assert.match(
+    formatLookup({ ...base, status: "queued", fetch: "idle", fetchRetryAt: "2026-12-23T07:40:00Z", fetchFailures: 2, fetchError: "ERROR: Sign in to confirm you’re not a bot" }),
+    /máy tải lỗi 2 lần \(YouTube chặn máy tải — cần cookie\), nhờ tải lại lúc 14:40/,
+  );
   assert.match(formatLookup({ ...base, status: "failed", error: "bad_output: thiếu recap.mp4" }), /❌ Recap lỗi: bad_output: thiếu recap.mp4\n {3}\(khởi động lại/);
   assert.match(formatLookup({ found: false, link: "https://youtu.be/z", key: "yt:z" }), /❓ https:\/\/youtu\.be\/z\n {3}Chưa có trong danh sách/);
   assert.match(formatLookup({ found: true, link: "l", key: "k", title: "Phim 1 link", partIndex: 1, partCount: 1, status: "done", recapUrl: "u" }), /^🎬 Phim 1 link\n/);

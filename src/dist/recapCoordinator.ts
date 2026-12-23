@@ -29,7 +29,7 @@ import type { CoordinatorHooks, ResultMeta } from "./api";
 import type { DistTask, FailKind, TaskStore } from "./taskStore";
 import { fetchRecapSheet, linkKey, partLabel, recapHints, type SheetPart } from "../recap/sheet";
 import type { RecapLang } from "../recap/runRecap";
-import { fetchErrorUnavailable, sourceFetcherFromEnv, type FetchJobView, type RecapSource, type SourceFetcher } from "../fetch/fetchClient";
+import { fetchErrorBotCheck, fetchErrorUnavailable, sourceFetcherFromEnv, type FetchJobView, type RecapSource, type SourceFetcher } from "../fetch/fetchClient";
 
 export const RECAP_KIND = "recap";
 export const RECAP_PROVIDER = "claude";
@@ -55,6 +55,12 @@ export interface RecapFetchState {
   /** Máy tải giữ video (nhiều máy tải — FETCH_SERVERS_FILE). */
   server?: string;
   requestedAt?: number;
+  /** Lần đầu nhờ máy tải (giới hạn tổng thời gian thử — maxWaitMs). */
+  firstAt?: number;
+  /** Máy tải lỗi → chưa nhờ tải lại trước mốc này. */
+  retryAt?: number;
+  /** Số lần máy tải lỗi (không tính video hỏng). */
+  failures?: number;
   info?: string;
   size?: number;
   error?: string;
@@ -144,6 +150,10 @@ export interface RecapLookup {
   error?: string;
   /** Trạng thái tải video gốc ở máy tải (khi dùng máy tải). */
   fetch?: RecapFetchState["status"];
+  /** Máy tải lỗi → giờ nhờ tải lại (ISO) + số lần lỗi + lỗi gần nhất. */
+  fetchRetryAt?: string;
+  fetchFailures?: number;
+  fetchError?: string;
   updatedAt?: string;
 }
 
@@ -167,6 +177,8 @@ export function ledgerLookup(items: Record<string, RecapItem>, link: string, tas
     ...(it.videoTitle ? { videoTitle: it.videoTitle } : {}),
     ...(it.error ? { error: it.error } : {}),
     ...(it.fetch ? { fetch: it.fetch.status } : {}),
+    ...(it.status === "queued" && it.fetch?.status === "idle" && it.fetch.retryAt ? { fetchRetryAt: new Date(it.fetch.retryAt).toISOString() } : {}),
+    ...(it.status === "queued" && it.fetch?.failures ? { fetchFailures: it.fetch.failures, ...(it.fetch.error ? { fetchError: it.fetch.error.split("\n")[0].slice(0, 300) } : {}) } : {}),
     updatedAt: new Date(it.updatedAt).toISOString(),
   };
 }
@@ -390,10 +402,14 @@ export class RecapSheetDispatcher {
     const stuck = new Set(this.opts.waitingCookies?.() ?? []);
     const moved: RecapItem[] = [];
     for (const it of this.items()) {
-      if (it.status !== "queued" || it.fetch || !f.wants(it.link)) continue;
+      if (it.status !== "queued" || !f.wants(it.link)) continue;
+      // Đã qua máy tải nhưng máy tải bỏ (lỗi / quá lâu) → worker tự tải: chỉ rút lại khi worker đứng đợi cookies.
+      const skipped = it.fetch?.status === "skipped";
+      if (it.fetch && !skipped) continue;
       const t = this.store.get(it.taskId);
       if (!t || (t.payload as RecapTaskPayload | null)?.source) continue;
-      if (t.status !== "pending" && !(t.status === "leased" && stuck.has(t.taskId))) continue;
+      const waiting = t.status === "leased" && stuck.has(t.taskId);
+      if (skipped ? !waiting : t.status !== "pending" && !waiting) continue;
       await this.store.cancelTask(t.taskId);
       it.fetch = { status: "idle" };
       moved.push(it);
@@ -426,11 +442,12 @@ export class RecapSheetDispatcher {
     // Chờ sẵn = video máy tải đang tải + việc recap đã giao mà chưa worker nào nhận.
     let buffered = queued().filter((it) => it.fetch!.status === "waiting").length + this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
     const idle = queued()
-      .filter((it) => it.fetch!.status === "idle")
+      .filter((it) => it.fetch!.status === "idle" && (it.fetch!.retryAt ?? 0) <= this.now())
       .sort((a, b) => a.queuedAt - b.queuedAt || a.row - b.row);
     for (const it of idle) {
       if (buffered >= this.lanes()) break;
-      it.fetch = { status: "waiting", requestedAt: this.now() };
+      const prev = it.fetch!;
+      it.fetch = { status: "waiting", requestedAt: this.now(), firstAt: prev.firstAt ?? this.now(), ...(prev.failures ? { failures: prev.failures } : {}) };
       buffered++;
       let job: FetchJobView | null = null;
       try {
@@ -463,17 +480,42 @@ export class RecapSheetDispatcher {
           await this.failItem(it, `unavailable: video gốc không còn tải được (máy tải): ${(job.error ?? "").split("\n")[0]}`);
           return;
         }
-        Object.assign(st, { status: "skipped", error: job.error });
-        this.log(`máy tải lỗi dòng ${it.row} → giao worker tự tải: ${(job.error ?? "").split("\n")[0]}`);
+        const err = (job.error ?? "").split("\n")[0];
+        st.error = job.error;
+        st.failures = (st.failures ?? 0) + 1;
+        if (fetchErrorBotCheck(job.error)) await this.warnBotCheck(st.server, err);
+        // Máy tải lỗi (vd YouTube chặn "not a bot"): KHÔNG đẩy ngay cho worker (cookies worker thường cũng chết) — đợi rồi nhờ tải
+        // lại; quá maxWaitMs kể từ lần nhờ đầu mới giao worker tự tải.
+        if (this.now() - (st.firstAt ?? st.requestedAt ?? this.now()) < (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
+          const retryMs = this.opts.fetcher?.retryMs ?? 10 * 60_000;
+          Object.assign(st, { status: "idle", retryAt: this.now() + retryMs });
+          this.log(`máy tải lỗi dòng ${it.row} (lần ${st.failures}) → ${Math.round(retryMs / 60_000)} phút sau nhờ tải lại: ${err}`);
+          return;
+        }
+        st.status = "skipped";
+        this.log(`máy tải lỗi dòng ${it.row} (lần ${st.failures}, quá thời gian thử) → giao worker tự tải: ${err}`);
         await this.dispatch([it]);
         return;
       }
     }
-    if (this.now() - (st.requestedAt ?? this.now()) > (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
+    if (this.now() - (st.firstAt ?? st.requestedAt ?? this.now()) > (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
       st.status = "skipped";
       this.log(`máy tải quá lâu chưa xong dòng ${it.row} → giao worker tự tải.`);
       await this.dispatch([it]);
     }
+  }
+
+  /** Máy tải → lúc báo nhóm gần nhất "bị YouTube chặn" (mỗi máy tối đa 1 lần / 2 giờ). */
+  private readonly botCheckWarned = new Map<string, number>();
+
+  private async warnBotCheck(server: string | undefined, err: string): Promise<void> {
+    const name = server ?? "máy tải";
+    const last = this.botCheckWarned.get(name);
+    if (last !== undefined && this.now() - last < 2 * 3600_000) return;
+    this.botCheckWarned.set(name, this.now());
+    await this.send(
+      `⚠️ Máy tải ${name} bị YouTube chặn (${err.slice(0, 160)}) — cần cookie cho máy tải: đặt FETCH_SERVER_COOKIES_BROWSER (trình duyệt đăng nhập tài khoản YouTube phụ) hoặc FETCH_SERVER_COOKIES trong .env máy tải rồi khởi động lại fetch-server. Bot tự nhờ tải lại mỗi ${Math.round((this.opts.fetcher?.retryMs ?? 600_000) / 60_000)} phút.`,
+    );
   }
 
   /** Báo máy tải xoá video gốc (đã có video recap / việc lỗi hẳn). Lỗi chỉ log. */

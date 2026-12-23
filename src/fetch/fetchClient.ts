@@ -47,6 +47,13 @@ export interface SourceFetcher {
   remove(id: string, server?: string): Promise<void>;
   /** Đợi quá lâu → thôi, giao worker tự tải. */
   maxWaitMs: number;
+  /** Máy tải lỗi (không phải video hỏng — vd YouTube chặn "not a bot") → đợi bao lâu rồi nhờ tải lại (mặc định 10 phút). */
+  retryMs?: number;
+}
+
+/** YouTube chặn máy tải vì nghi bot / bắt đăng nhập — cần cookie cho máy tải (FETCH_SERVER_COOKIES_BROWSER / FETCH_SERVER_COOKIES). */
+export function fetchErrorBotCheck(error: string | undefined): boolean {
+  return /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not find .* cookies database|failed to decrypt|HTTP Error 429/i.test(error ?? "");
 }
 
 /** Lỗi yt-dlp cho biết video gốc không còn (xoá / riêng tư / khoá) — thử lại vô ích. */
@@ -90,11 +97,13 @@ export interface FetchServerConfig {
 export interface MultiSourceFetcherOptions {
   servers: FetchServerConfig[];
   maxWaitMs?: number;
+  retryMs?: number;
   timeoutMs?: number;
 }
 
 export class MultiSourceFetcher implements SourceFetcher {
   readonly maxWaitMs: number;
+  readonly retryMs: number;
   /** Máy → mã việc đang giữ (đang tải / đã tải chưa xoá) — để chia việc. Chỉ trong bộ nhớ. */
   private readonly held = new Map<string, Set<string>>();
 
@@ -103,6 +112,7 @@ export class MultiSourceFetcher implements SourceFetcher {
     const names = new Set(o.servers.map((s) => s.name));
     if (names.size !== o.servers.length) throw new Error("Tên máy tải bị trùng");
     this.maxWaitMs = o.maxWaitMs ?? 3 * 3600_000;
+    this.retryMs = o.retryMs ?? 10 * 60_000;
     for (const s of o.servers) this.held.set(s.name, new Set());
   }
 
@@ -186,6 +196,7 @@ export class MultiSourceFetcher implements SourceFetcher {
  */
 export function sourceFetcherFromEnv(env: NodeJS.ProcessEnv = process.env): SourceFetcher | null {
   const maxWaitMs = (Number(env.FETCH_SERVER_WAIT_MIN ?? 180) || 180) * 60_000;
+  const retryMs = (Number(env.FETCH_SERVER_RETRY_MIN ?? 10) || 10) * 60_000;
   const file = env.FETCH_SERVERS_FILE?.trim();
   if (file) {
     const full = path.resolve(file);
@@ -210,11 +221,11 @@ export function sourceFetcherFromEnv(env: NodeJS.ProcessEnv = process.env): Sour
       const sites = Array.isArray(s.sites) ? s.sites.filter((x): x is string => typeof x === "string") : typeof s.sites === "string" ? [s.sites] : undefined;
       return { name: typeof s.name === "string" && s.name ? s.name : `may-${i + 1}`, url: s.url, token: s.token, publicUrl: typeof s.publicUrl === "string" ? s.publicUrl : undefined, sites };
     });
-    return new MultiSourceFetcher({ servers, maxWaitMs });
+    return new MultiSourceFetcher({ servers, maxWaitMs, retryMs });
   }
   const url = env.FETCH_SERVER_URL?.trim();
   const token = env.FETCH_SERVER_TOKEN?.trim();
   if (!url || !token) return null;
   const sites = (env.FETCH_SERVER_SITES?.trim() || "youtube").split(",").map((s) => s.trim()).filter(Boolean);
-  return new MultiSourceFetcher({ servers: [{ name: "may-tai", url, token, publicUrl: env.FETCH_SERVER_PUBLIC_URL?.trim() || undefined, sites }], maxWaitMs });
+  return new MultiSourceFetcher({ servers: [{ name: "may-tai", url, token, publicUrl: env.FETCH_SERVER_PUBLIC_URL?.trim() || undefined, sites }], maxWaitMs, retryMs });
 }

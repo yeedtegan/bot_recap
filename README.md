@@ -83,8 +83,9 @@ VPS hay bị YouTube chặn ("Sign in to confirm you're not a bot") và cookie c
 3. Video xong thì bot điều phối mới giao việc cho worker, kèm link file trên đúng máy đã tải. Worker kéo file về (tải tiếp khi
    đứt mạng), `download.sh` dùng luôn file đó, không gọi yt-dlp, không cần cookie.
 4. Bot điều phối luôn giữ số video chờ sẵn = số luồng recap đang online (video đang tải + việc đã giao chưa ai nhận).
-5. Nhận video recap (hoặc việc lỗi hẳn) thì báo máy tải xoá video gốc. Máy tải báo video không còn thì báo lỗi luôn; lỗi khác
-   hoặc quá `FETCH_SERVER_WAIT_MIN` thì giao worker tự tải như cũ.
+5. Nhận video recap (hoặc việc lỗi hẳn) thì báo máy tải xoá video gốc. Máy tải báo video không còn thì báo lỗi luôn. Máy tải lỗi (vd YouTube chặn "not a bot") thì **không** đẩy ngay
+   cho worker: `FETCH_SERVER_RETRY_MIN` (10) phút sau nhờ tải lại, báo nhóm "máy tải bị YouTube chặn — cần cookie" (mỗi máy ≤ 1 lần / 2 giờ);
+   chỉ quá `FETCH_SERVER_WAIT_MIN` kể từ lần nhờ đầu mới giao worker. Worker đứng đợi cookies với việc như vậy → rút lại, nhờ máy tải lần nữa.
 
 Nhiều máy tải: chép `fetch-servers.example.json` thành `fetch-servers.json`, điền máy + token, rồi đặt
 `FETCH_SERVERS_FILE=./fetch-servers.json` trong `.env` bot điều phối. Mỗi máy có `sites` riêng (youtube, facebook, tiktok, all, tên

@@ -49,6 +49,11 @@ export function formatLookup(r: RecapLookup, sheetRow?: number | null): string {
   const head = `🎬 ${filmLine(r)}`;
   if (r.status === "done" && r.recapUrl) return `${head}\n   ✅ ${r.recapUrl}`;
   if (r.status === "failed") return `${head}\n   ${failedText(r.error)}`;
+  if (r.fetch === "idle" && r.fetchRetryAt) {
+    const at = new Date(r.fetchRetryAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Ho_Chi_Minh" });
+    const why = r.fetchError && /not a bot|sign in to confirm/i.test(r.fetchError) ? " (YouTube chặn máy tải — cần cookie)" : "";
+    return `${head}\n   ⏳ Chưa xong — máy tải lỗi ${r.fetchFailures ?? 1} lần${why}, nhờ tải lại lúc ${at}.`;
+  }
   const state =
     r.fetch === "idle"
       ? "chờ gửi máy tải video"
