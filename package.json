@@ -11,6 +11,7 @@
     "recap-worker": "tsx scripts/recap-worker.ts",
     "youtube-upload": "tsx scripts/youtube-upload.ts",
     "fetch-server": "tsx scripts/fetch-server.ts",
+    "film-status": "tsx scripts/film-status.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test 'src/**/*.test.ts'"
   },
