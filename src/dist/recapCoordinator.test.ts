@@ -692,3 +692,68 @@ test("bật máy tải sau: việc đã giao worker tự tải mà chưa ai nh�
   assert.equal((t2.payload as RecapTaskPayload).source?.url, "http://fetch/files/j2.mp4");
   assert.equal(await disp.reroute(), 0, "việc đã có video tải sẵn → không rút lại nữa");
 });
+
+test("retryFailed: bỏ link lỗi khỏi sổ → đọc sheet lại là recap lại (mặc định giữ link video gốc không còn)", async () => {
+  const parts = [part(1, "Phim A", 1, 1), part(2, "Phim B", 1, 1)];
+  const s = await setup(parts, { batch: 2 });
+  await s.disp.tick();
+  for (const id of [recapTaskId("yt:vid1"), recapTaskId("yt:vid2")]) {
+    const l = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+    assert.equal(l?.task.taskId, id);
+    const kind = id === recapTaskId("yt:vid1") ? "unavailable" : "transient";
+    await s.store.fail(id, l!.leaseToken, kind, kind === "unavailable" ? "video gốc không còn" : "API Error: EAI_AGAIN");
+    await s.disp.hooks.onFail!(s.store.get(id)!, kind, kind === "unavailable" ? "video gốc không còn" : "API Error: EAI_AGAIN");
+    if (kind === "transient") {
+      // còn 1 lần thử → lần 2 cũng lỗi mạng
+      const l2 = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+      await s.store.fail(id, l2!.leaseToken, kind, "API Error: EAI_AGAIN");
+      await s.disp.hooks.onFail!(s.store.get(id)!, kind, "API Error: EAI_AGAIN");
+    }
+  }
+  assert.equal(s.disp.lookup(parts[0].link).status, "failed");
+  assert.equal(s.disp.lookup(parts[1].link).status, "failed");
+
+  assert.equal(s.disp.retryFailed(), 1, "mặc định: chỉ link lỗi mạng");
+  assert.equal(s.disp.lookup(parts[1].link).found, false);
+  assert.equal(s.disp.lookup(parts[0].link).status, "failed", "video gốc không còn → giữ lỗi");
+  // Đọc sheet ngay (không đợi 10 phút) → xếp lại việc, cùng mã việc.
+  assert.equal(await s.disp.tick(), 1);
+  assert.equal(s.store.get(recapTaskId("yt:vid2"))?.status, "pending");
+  assert.equal(s.store.get(recapTaskId("yt:vid2"))?.attempts, 0, "việc mới — đủ lượt thử");
+
+  assert.equal(s.disp.retryFailed(true), 1, "all: cả link video gốc không còn");
+  assert.equal(s.disp.lookup(parts[0].link).found, false);
+});
+
+test("đồng bộ sổ với sheet: đổi chỗ / chèn dòng → số dòng, tên, số phần trong sổ cập nhật; hàng đợi bận vẫn đồng bộ mỗi 30 phút", async () => {
+  const a = [part(1, "[Tập 1-5] Phim A", 1, 1), part(2, "Phim B", 1, 2), part(3, "Phim B", 2, 2)];
+  const s = await setup(a, { batch: 3 });
+  await s.disp.tick(); // đọc + xếp 3 việc (còn pending → các tick sau không đọc lô mới)
+  assert.equal(s.disp.lookup(a[0].link).row, 2);
+  // Người dùng đổi chỗ: Phim B lên đầu, Phim A xuống dưới, tên A bỏ nhãn, chèn 1 dòng mới.
+  s.sheet.parts = [
+    { ...part(2, "Phim B", 1, 2), row: 2 },
+    { ...part(3, "Phim B", 2, 2), row: 3 },
+    { ...part(9, "Phim C", 1, 1), row: 4 },
+    { ...part(1, "Phim A", 1, 1), row: 5 },
+  ];
+  s.advance(10 * 60_000);
+  await s.disp.tick();
+  assert.equal(s.reads(), 1, "chưa tới 30 phút, hàng đợi còn việc → chưa đọc");
+  assert.equal(s.disp.lookup(a[0].link).row, 2);
+  s.advance(21 * 60_000);
+  await s.disp.tick();
+  assert.equal(s.reads(), 2, "30 phút → đọc chỉ để đồng bộ");
+  assert.equal(s.disp.lookup(a[0].link).row, 5);
+  assert.equal(s.disp.lookup(a[0].link).title, "Phim A");
+  assert.equal(s.disp.lookup(a[1].link).row, 2);
+  assert.equal(s.disp.lookup(a[2].link).row, 3);
+  assert.equal(s.disp.lookup("https://www.youtube.com/watch?v=vid9").found, false, "đồng bộ không xếp link mới khi hàng đợi bận");
+  // Lần đọc lô bình thường cũng đồng bộ (không đọc 2 lần).
+  for (let i = 0; i < 3; i++) await s.store.lease(`w${i}`, ["claude"], [RECAP_KIND]);
+  s.sheet.parts = s.sheet.parts.map((p) => (p.key === "yt:vid1" ? { ...p, row: 7 } : p));
+  s.advance(60_000);
+  assert.equal(await s.disp.tick(), 1, "xếp link mới vid9");
+  assert.equal(s.reads(), 3);
+  assert.equal(s.disp.lookup(a[0].link).row, 7);
+});

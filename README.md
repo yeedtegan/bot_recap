@@ -20,6 +20,14 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
   - Tra nhiều link một lần: `POST /dist/recap/lookup` với body `{"links": ["…", "…"]}` (tối đa 500) → `{"results": [...]}`
     cùng thứ tự; mỗi mục giống kết quả tra 1 link (chưa có trong sổ → `found: false`; link sai → `error`).
 
+**Sổ luôn khớp sheet:** mỗi lần đọc sheet (và ít nhất 30 phút một lần, kể cả khi hàng đợi còn việc), bot cập nhật số dòng, tên
+phim, nhãn tập, số phần của mọi link đã có trong sổ theo sheet hiện tại. Chèn / xoá / đổi chỗ dòng trên sheet thì tra theo dòng
+vẫn đúng sau tối đa 30 phút. Bot nhận diện link theo video nên đổi dòng không làm recap trùng hay sót.
+
+**Link lỗi chạy lại khi khởi động lại bot điều phối:** lúc khởi động, bot bỏ các link lỗi khỏi sổ rồi đọc sheet ngay, nên các
+link đó được recap lại (theo thứ tự trên sheet, theo lô). Mặc định không chạy lại link có video gốc đã bị xoá / riêng tư
+(`unavailable`); `RECAP_RETRY_FAILED=all` để chạy lại cả loại đó, `RECAP_RETRY_FAILED=off` để giữ nguyên lỗi.
+
 ## Upload YouTube (chạy tay trên máy bot điều phối)
 
 `npm run youtube-upload` (`scripts/youtube-upload.ts`):

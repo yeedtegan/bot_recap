@@ -8,6 +8,11 @@
  * Sổ storage/recap-sheet/state.json ghi MỌI link đã đưa vào (khoá theo video — linkKey): đã xếp / xong (kèm link video) / lỗi →
  * không đọc lại, không recap lại (kể cả link lỗi — muốn làm lại thì xoá mục đó trong sổ). Chỉ ĐỌC sheet, không ghi.
  * Bật khi bot là coordinator và có RECAP_SHEET_URL.
+ * Mỗi lần đọc sheet: cập nhật số dòng / tên phim / nhãn tập / số phần của MỌI link đã có trong sổ theo sheet hiện tại (người dùng
+ * chèn / xoá / đổi chỗ dòng → sổ khớp lại). Hàng đợi còn việc nên chưa đọc lô mới → vẫn đọc sheet mỗi `syncMs` (30 phút) chỉ để
+ * đồng bộ.
+ * Bot điều phối khởi động (start) → bỏ các link LỖI khỏi sổ để đọc sheet lại là recap lại (RECAP_RETRY_FAILED: mặc định trừ link
+ * video gốc không còn — "unavailable"; all = cả link đó; off = giữ nguyên lỗi).
  *
  * Máy tải (FETCH_SERVER_URL — src/fetch/fetchServer.ts, máy IP nhà): link YouTube KHÔNG giao worker ngay — bot điều phối nhờ máy tải
  * tải video gốc trước, xong mới giao việc kèm link file (payload.source; worker kéo file về, skill không gọi yt-dlp). Luôn tải
@@ -106,6 +111,10 @@ export interface RecapSheetOptions {
   fetcher?: SourceFetcher | null;
   /** Số luồng recap đang online (= số video tải trước). Mặc định 1. */
   lanes?: () => number;
+  /** Đọc sheet chỉ để đồng bộ số dòng trong sổ, khi lâu chưa đọc (mặc định 30 phút). */
+  syncMs?: number;
+  /** Lúc start: bỏ link lỗi khỏi sổ để recap lại — "default" (trừ video gốc không còn), "all", "off". Mặc định "default". */
+  retryFailedOnStart?: "default" | "all" | "off";
   /** Mã việc mà worker đang giữ nhưng đứng đợi cookies (worker báo qua heartbeat) — có máy tải thì rút lại. */
   waitingCookies?: () => Iterable<string>;
 }
@@ -159,6 +168,8 @@ export class RecapSheetDispatcher {
   private readonly log: (m: string) => void;
   private state: StateFile;
   private ticking = false;
+  /** Lần đồng bộ sổ với sheet gần nhất (trong bộ nhớ — khởi động lại thì đồng bộ ngay ở lần đọc đầu). */
+  private syncedAt = 0;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(private readonly opts: RecapSheetOptions) {
@@ -210,9 +221,25 @@ export class RecapSheetDispatcher {
     };
   }
 
+  /**
+   * Bỏ các link LỖI khỏi sổ → lần đọc sheet kế coi là link mới, recap lại (đọc sheet ngay, không đợi idleMs). `includeUnavailable`:
+   * cả link video gốc không còn (mặc định giữ — chạy lại vẫn lỗi, lại báo ❌ vào nhóm). Trả về số link.
+   */
+  retryFailed(includeUnavailable = false): number {
+    const drop = this.items().filter((it) => it.status === "failed" && (includeUnavailable || !/^unavailable\b/.test(it.error ?? "")));
+    if (!drop.length) return 0;
+    for (const it of drop) delete this.state.items[it.key];
+    this.state.lastReadNew = true;
+    this.save();
+    this.log(`khởi động: bỏ ${drop.length} link lỗi khỏi sổ để recap lại (${drop.map((it) => `dòng ${it.row}`).join(", ")}).`);
+    return drop.length;
+  }
+
   /** Kiểm mỗi `everyMs` (mặc định 1 phút); lần đầu sau 15 giây. */
   start(everyMs = 60_000): void {
     if (this.timer) return;
+    const mode = this.opts.retryFailedOnStart ?? "default";
+    if (mode !== "off") this.retryFailed(mode === "all");
     const run = () => void this.tick().catch((err) => this.log(`lỗi: ${err instanceof Error ? err.message : err}`));
     setTimeout(run, 15_000).unref();
     this.timer = setInterval(run, everyMs);
@@ -232,6 +259,15 @@ export class RecapSheetDispatcher {
     if (this.ticking) return 0;
     this.ticking = true;
     try {
+      // Lâu chưa đọc sheet (hàng đợi bận nên chưa đọc lô mới) → đọc chỉ để đồng bộ số dòng; lần đọc lô bên dưới dùng lại.
+      let synced: SheetPart[] | null = null;
+      if (this.now() - this.syncedAt >= (this.opts.syncMs ?? 30 * 60_000)) {
+        synced = await this.readSheet().catch((err) => {
+          this.log(`đọc sheet để đồng bộ số dòng lỗi: ${err instanceof Error ? err.message : err}`);
+          return null;
+        });
+        if (synced) this.syncRows(synced);
+      }
       const pending = this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
       if (this.opts.fetcher) {
         await this.reroute();
@@ -252,7 +288,8 @@ export class RecapSheetDispatcher {
       if (!this.state.lastReadNew && t - this.state.lastReadAt < this.idleMs) return 0;
       let parts: SheetPart[];
       try {
-        parts = await (this.opts.readSheet ?? (() => fetchRecapSheet(this.opts.sheetUrl, this.opts.tab ?? "film recap")))();
+        parts = synced ?? (await this.readSheet());
+        if (!synced) this.syncRows(parts);
       } catch (err) {
         this.state.lastReadAt = t;
         this.state.lastReadNew = false;
@@ -277,6 +314,32 @@ export class RecapSheetDispatcher {
     } finally {
       this.ticking = false;
     }
+  }
+
+  private readSheet(): Promise<SheetPart[]> {
+    return (this.opts.readSheet ?? (() => fetchRecapSheet(this.opts.sheetUrl, this.opts.tab ?? "film recap")))();
+  }
+
+  /** Cập nhật số dòng / tên / nhãn tập / số phần / ghi chú của link đã có trong sổ theo sheet vừa đọc. Trả về số link đổi. */
+  syncRows(parts: SheetPart[]): number {
+    this.syncedAt = this.now();
+    const moved: string[] = [];
+    let changed = 0;
+    for (const p of parts) {
+      const it = this.state.items[p.key];
+      if (!it) continue;
+      const next = { row: p.row, title: p.title, episode: p.episode, partIndex: p.partIndex, partCount: p.partCount, note: p.note };
+      if ((Object.keys(next) as (keyof typeof next)[]).every((k) => it[k] === next[k])) continue;
+      if (it.row !== p.row) moved.push(`${it.row}→${p.row}`);
+      Object.assign(it, next);
+      if (!p.episode) delete it.episode;
+      changed++;
+    }
+    if (changed) {
+      this.save();
+      this.log(`đồng bộ sổ với sheet: ${changed} link cập nhật${moved.length ? ` (đổi dòng ${moved.slice(0, 15).join(", ")}${moved.length > 15 ? ", …" : ""})` : ""}.`);
+    }
+    return changed;
   }
 
   private liveTask(taskId: string): boolean {
@@ -525,5 +588,6 @@ export function recapSheetOptionsFromEnv(store: TaskStore): RecapSheetOptions | 
     batch: Number(process.env.RECAP_SHEET_BATCH ?? 10) || 10,
     idleMs: (Number(process.env.RECAP_SHEET_IDLE_MIN ?? 10) || 10) * 60_000,
     fetcher: sourceFetcherFromEnv(),
+    retryFailedOnStart: (["all", "off"] as const).find((m) => m === process.env.RECAP_RETRY_FAILED?.trim()) ?? "default",
   };
 }
