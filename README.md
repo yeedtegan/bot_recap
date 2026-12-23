@@ -68,7 +68,7 @@ danh sách phát, để công khai, rồi ghi sổ. Cách này không bị giớ
 
 VPS hay bị YouTube chặn ("Sign in to confirm you're not a bot") và cookie chết nhanh. Máy có IP nhà tải thay:
 1. Bot điều phối đọc sheet; link thuộc nguồn của máy tải (mặc định YouTube) **chưa giao worker** mà gửi sang máy tải.
-2. Máy tải xếp hàng, tải **2 video song song** (`FETCH_SERVER_CONCURRENCY`), mặc định ≤ 720p.
+2. Máy tải xếp hàng, tải **2 video song song** (`FETCH_SERVER_CONCURRENCY`), chất lượng tốt nhất, tối đa 1080p (`FETCH_SERVER_MAX_RES`).
 3. Video xong thì bot điều phối mới giao việc cho worker, kèm link file trên đúng máy đã tải. Worker kéo file về (tải tiếp khi
    đứt mạng), `download.sh` dùng luôn file đó, không gọi yt-dlp, không cần cookie.
 4. Bot điều phối luôn giữ số video chờ sẵn = số luồng recap đang online (video đang tải + việc đã giao chưa ai nhận).

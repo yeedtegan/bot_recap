@@ -1,6 +1,6 @@
 /**
- * Server tải video (chạy ở máy có IP nhà — YouTube ít chặn, thường không cần cookie): recap-worker gửi link, server tải bằng
- * yt-dlp rồi phát file cho worker kéo về (download.sh của skill dùng khi có YTDLP_FETCH_SERVER — client: skills/*\/scripts/fetch-remote.cjs).
+ * Server tải video (chạy ở máy có IP nhà — YouTube ít chặn, thường không cần cookie): bot điều phối gửi link, server tải bằng
+ * yt-dlp rồi phát file cho worker kéo về (bot điều phối gọi qua src/fetch/fetchClient.ts, giao việc kèm link file khi tải xong).
  *
  * API (mọi đường trừ /health cần `Authorization: Bearer <FETCH_SERVER_TOKEN>`):
  *   GET  /health                → {ok}
@@ -10,7 +10,9 @@
  *   DELETE /fetch/<id>          → xoá video (bot điều phối gọi khi đã nhận video recap); đang tải → huỷ lượt tải
  *
  * - Mã việc theo VIDEO (link YouTube: yt-<id video> — watch?v=, youtu.be, shorts… cùng 1 việc), link khác: băm link.
- * - Hàng đợi (vào trước tải trước), tải tối đa `concurrency` video song song (mặc định 2); mặc định ≤ 720p (khung dọc recap không cần hơn — tải / đẩy nhanh gấp đôi).
+ * - Hàng đợi (vào trước tải trước), tải tối đa `concurrency` video song song (mặc định 2); mặc định chất lượng tốt nhất, tối đa 1080p
+ *   (-S res:1080 — res = cạnh NHỎ của khung hình → phim ngang 1920×1080 và phim dọc 1080×1920 đều lấy bản 1080p); cùng độ phân giải ưu tiên H.264 + AAC (AV1 giải mã rất nặng
+ *   → cắt cảnh / OCR / dựng chậm); 1080p chỉ có VP9 / AV1 thì vẫn lấy 1080p.
  * - File giữ `keepMs` kể từ lần worker hỏi / tải gần nhất rồi xoá; việc lỗi quên sau 1 giờ. Khởi động lại: nạp lại các file đã tải
  *   (<id>.mp4 + <id>.json), xoá file tải dở.
  * - Cookie (tuỳ chọn): yt-dlp dùng bản làm việc <dir>/cookies.work.txt (yt-dlp ghi đè file --cookies), file gốc mới hơn → chép lại.
@@ -45,8 +47,10 @@ export interface FetchServiceOptions {
   token: string;
   /** Lệnh yt-dlp (mặc định "yt-dlp"). */
   ytdlp?: string;
-  /** Định dạng yt-dlp -f (mặc định ≤ 720p). */
+  /** Định dạng yt-dlp -f (mặc định video + tiếng tốt nhất). */
   format?: string;
+  /** Độ phân giải tối đa (cạnh nhỏ của khung hình, mặc định 1080) → -S res:<n>. */
+  maxRes?: number;
   concurrency?: number;
   /** Giữ file bao lâu sau lần truy cập cuối (mặc định 24 giờ). */
   keepMs?: number;
@@ -73,7 +77,8 @@ export interface FetchService {
   close(): void;
 }
 
-export const DEFAULT_FORMAT = "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b";
+export const DEFAULT_FORMAT = "bv*+ba/b";
+export const DEFAULT_MAX_RES = 1080;
 const FAILED_KEEP_MS = 60 * 60_000;
 const ID_RE = /^[A-Za-z0-9_-]{4,40}$/;
 
@@ -216,6 +221,7 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
       "--no-playlist",
       "--sleep-requests", "1",
       "-f", o.format ?? DEFAULT_FORMAT,
+      "-S", `res:${o.maxRes ?? DEFAULT_MAX_RES},vcodec:h264,acodec:m4a`,
       "--merge-output-format", "mp4",
       "-o", path.join(dir, `${job.id}.dl.%(ext)s`),
       "--print", "video:INFO\t%(title).120s\t%(uploader)s\t%(duration_string)s",

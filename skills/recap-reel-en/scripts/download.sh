@@ -21,6 +21,8 @@
 #   PO Token tự dùng nếu máy cài plugin bgutil-ytdlp-pot-provider (deploy/setup-vps.sh).
 # - RECAP_VIDEO_INFO_FILE (recap-worker đặt): ghi dòng INFO (tên | trang | độ dài) vào file này — worker lấy tiêu đề video từ
 #   đây, không gọi yt-dlp riêng để lấy tiêu đề.
+# - Chất lượng tốt nhất, tối đa 1080p: -S res:$YTDLP_MAX_RES (mặc định 1080; res = cạnh nhỏ khung hình → phim dọc 1080×1920
+#   vẫn lấy bản 1080p); cùng độ phân giải ưu tiên H.264 + AAC (AV1 giải mã rất nặng → cắt cảnh / OCR / dựng chậm).
 # - RECAP_SOURCE_FILE (recap-worker đặt khi bot điều phối đã nhờ máy tải tải sẵn video gốc): dùng luôn file này, KHÔNG gọi yt-dlp
 #   (không cần cookie); RECAP_SOURCE_INFO = dòng INFO tương ứng.
 set -euo pipefail
@@ -80,7 +82,7 @@ fi
 # reel-<id>.mp4; best mp4 video + audio, merged. $@ = tuỳ chọn cookie (trống = không cookie).
 fetch() {
 	local out
-	out=$(yt-dlp "${OPTS[@]}" "$@" -f "bv*+ba/b" --merge-output-format mp4 -o "$OUT_DIR/reel-%(id)s.%(ext)s" \
+	out=$(yt-dlp "${OPTS[@]}" "$@" -f "bv*+ba/b" -S "res:${YTDLP_MAX_RES:-1080},vcodec:h264,acodec:m4a" --merge-output-format mp4 -o "$OUT_DIR/reel-%(id)s.%(ext)s" \
 		--print "video:INFO %(title).120s | %(uploader)s | %(duration_string)s" \
 		--print after_move:filepath --no-simulate "$LINK") || true
 	local info
