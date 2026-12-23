@@ -20,6 +20,9 @@
  * - Cookies đã biết là hết phiên (lần trước bị đòi đăng nhập, file cookies chưa được thay — ghi trong <workDir>/cookies-dead/<workerId>.json,
  *   nhớ qua khởi động lại) → việc mới cùng site ĐỢI cookies luôn, không mở lượt Claude chỉ để thất bại; admin chỉ được báo 1 lần
  *   cho mỗi lần hết phiên.
+ * - Việc có `source` (bot điều phối đã nhờ máy tải — src/fetch/fetchServer.ts — tải sẵn video gốc): kéo file về
+ *   <workDir>/source/<taskId>.mp4 (tải tiếp khi đứt mạng) trước khi mở Claude; skill nhận RECAP_SOURCE_FILE / RECAP_SOURCE_INFO,
+ *   download.sh dùng luôn file đó (không gọi yt-dlp → không cần cookies YouTube). Kéo không được → skill tự tải từ link như cũ.
  * - Mỗi tiến trình gửi `instance` (mã ngẫu nhiên) + tên máy khi lease / heartbeat: bot điều phối thấy 2 tiến trình cùng workerId
  *   → tiến trình đến sau bị từ chối (409 duplicate_worker) và in cảnh báo — không còn 2 bên giành nhau 1 việc.
  */
@@ -29,6 +32,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { Dispatcher } from "undici";
 import type { FailKind } from "./taskStore";
 import type { WorkerInfo } from "./workers";
@@ -109,7 +114,12 @@ export function parseRecapPayload(v: unknown): RecapTaskPayload {
   const p = v as Partial<RecapTaskPayload> | null;
   if (!p || typeof p.link !== "string" || !/^https?:\/\//i.test(p.link)) throw new Error("payload recap thiếu link");
   const lang: RecapLang = p.lang === "en" ? "en" : "vi";
-  return { link: p.link, lang, extra: typeof p.extra === "string" ? p.extra : "", hints: typeof p.hints === "string" ? p.hints : "" };
+  const s = p.source;
+  const source =
+    s && typeof s === "object" && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && typeof s.token === "string"
+      ? { url: s.url, token: s.token, ...(typeof s.info === "string" ? { info: s.info.slice(0, 500) } : {}), ...(typeof s.size === "number" ? { size: s.size } : {}) }
+      : undefined;
+  return { link: p.link, lang, extra: typeof p.extra === "string" ? p.extra : "", hints: typeof p.hints === "string" ? p.hints : "", ...(source ? { source } : {}) };
 }
 
 async function hasCommand(cmd: string, args: string[] = ["--version"]): Promise<boolean> {
@@ -286,6 +296,8 @@ export class RecapWorker {
     let keepDir = false;
     /** download.sh ghi dòng INFO vào đây (ngoài thư mục việc — skill dọn thư mục việc trước khi xong). */
     const infoFile = path.join(this.opts.workDir, "info", `${task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_")}.txt`);
+    /** Video gốc kéo từ máy tải (payload.source) — ngoài thư mục việc, xoá khi xong. */
+    const sourceFile = path.join(this.opts.workDir, "source", `reel-${task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_")}.mp4`);
     const startedAt = Date.now();
     /** Log tiến trình 1 việc: "[taskId +m:ss] bước". */
     const step = (msg: string) => this.log(`[${task.taskId} +${elapsed(Date.now() - startedAt)}] ${msg}`);
@@ -296,7 +308,8 @@ export class RecapWorker {
           ? `🔁 làm tiếp việc dở (worker vừa khởi động lại): ${payload.link}${fs.existsSync(taskDir) ? " — dùng lại thư mục làm việc cũ" : " — không còn thư mục cũ, làm lại từ đầu"}`
           : `▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
       );
-      const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step);
+      const source = payload.source ? await this.fetchSource(payload.source, sourceFile, infoFile, step) : null;
+      const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step, source);
       if (this.current?.cancelled) throw new CancelledError("bị dừng");
       // Tiêu đề video: download.sh ghi dòng INFO lúc tải (không gọi yt-dlp riêng — bớt 1 lượt gọi YouTube / việc).
       const videoTitle = readVideoTitle(infoFile);
@@ -344,6 +357,8 @@ export class RecapWorker {
       if (!keepDir) {
         await fs.promises.rm(taskDir, { recursive: true, force: true }).catch(() => {});
         await fs.promises.rm(infoFile, { force: true }).catch(() => {});
+        await fs.promises.rm(sourceFile, { force: true }).catch(() => {});
+        await fs.promises.rm(`${sourceFile}.part`, { force: true }).catch(() => {});
       }
     }
   }
@@ -358,9 +373,11 @@ export class RecapWorker {
     taskDir: string,
     infoFile: string,
     step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
+    /** Video gốc đã kéo từ máy tải → skill dùng luôn, không cần cookies. */
+    source: string | null = null,
   ): Promise<RecapRunResult> {
     const cookies = this.opts.cookies ?? defaultCookies(this.opts.cookieFiles);
-    const site = cookies.siteOf(payload.link);
+    const site = source ? null : cookies.siteOf(payload.link);
     // Số lần chạy lại (sau khi thay cookies) lưu trong thư mục việc → khởi động lại không dùng lại lượt Claude đã hỏng.
     const roundFile = path.join(taskDir, ".round");
     const savedRound = Number(await fs.promises.readFile(roundFile, "utf-8").catch(() => "0")) || 0;
@@ -381,7 +398,11 @@ export class RecapWorker {
       this.progress("recapping", payload.link);
       step(round ? `chạy lại recap (lần ${round + 1}, lượt Claude mới) sau khi có cookies mới...` : "bắt đầu recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, dựng video (Claude)...");
       try {
-        const env = { ...(this.opts.cookieFiles ? cookieFilesEnv(this.opts.cookieFiles) : {}), RECAP_VIDEO_INFO_FILE: infoFile };
+        const env: Record<string, string> = { ...(this.opts.cookieFiles ? cookieFilesEnv(this.opts.cookieFiles) : {}), RECAP_VIDEO_INFO_FILE: infoFile };
+        if (source) {
+          env.RECAP_SOURCE_FILE = source;
+          if (payload.source?.info) env.RECAP_SOURCE_INFO = payload.source.info;
+        }
         return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), env });
       } catch (err) {
         if (this.current?.cancelled) throw new CancelledError("bị dừng");
@@ -395,6 +416,60 @@ export class RecapWorker {
         await this.waitForCookies(taskId, failSite, payload.link, "tải video bị đòi đăng nhập", step, dead);
       }
     }
+  }
+
+  /**
+   * Kéo video gốc từ máy tải về `dest` (tải tiếp phần còn thiếu khi đứt mạng, thử 5 lần) + ghi dòng INFO vào infoFile (tiêu đề video).
+   * Không được → null (skill tự tải từ link).
+   */
+  private async fetchSource(
+    src: NonNullable<RecapTaskPayload["source"]>,
+    dest: string,
+    infoFile: string,
+    step: (msg: string) => void,
+  ): Promise<string | null> {
+    const size = async (f: string) => (await fs.promises.stat(f).catch(() => null))?.size ?? 0;
+    if (src.info) {
+      await fs.promises.mkdir(path.dirname(infoFile), { recursive: true });
+      await fs.promises.writeFile(infoFile, `${src.info}\n`);
+    }
+    if (src.size && (await size(dest)) === src.size) return dest;
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    const part = `${dest}.part`;
+    this.progress("downloading_source", src.url);
+    const t0 = Date.now();
+    step(`⬇️ kéo video gốc từ máy tải${src.size ? ` (${(src.size / 1e6).toFixed(0)} MB)` : ""}...`);
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      if (this.current?.cancelled) throw new CancelledError("bị dừng");
+      try {
+        const have = await size(part);
+        if (src.size && have === src.size) {
+          await fs.promises.rename(part, dest);
+          return dest;
+        }
+        const res = await fetch(src.url, {
+          headers: { Authorization: `Bearer ${src.token}`, ...(have ? { Range: `bytes=${have}-` } : {}) },
+          signal: AbortSignal.timeout(2 * 3600_000),
+        });
+        if (res.status === 404) {
+          step("máy tải không còn video gốc → skill tự tải từ link");
+          return null;
+        }
+        if ((res.status !== 200 && res.status !== 206) || !res.body) throw new Error(`HTTP ${res.status}`);
+        await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream), fs.createWriteStream(part, { flags: res.status === 206 ? "a" : "w" }));
+        const got = await size(part);
+        if (src.size && got !== src.size) throw new Error(`thiếu dữ liệu (${got}/${src.size} byte)`);
+        await fs.promises.rename(part, dest);
+        step(`đã kéo video gốc (${(got / 1e6).toFixed(0)} MB, ${elapsed(Date.now() - t0)})`);
+        return dest;
+      } catch (err) {
+        if (err instanceof CancelledError) throw err;
+        step(`kéo video gốc lỗi (lần ${attempt}/5): ${err instanceof Error ? err.message : err}`);
+        if (attempt < 5) await new Promise((r) => setTimeout(r, Math.min(30_000, 3000 * attempt)));
+      }
+    }
+    step("không kéo được video gốc → skill tự tải từ link");
+    return null;
   }
 
   /**

@@ -35,7 +35,9 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   const recovered = await store.recoverAfterRestart();
   if (recovered.kept) console.log(`[dist] giữ ${recovered.kept} việc từ lần chạy trước (xoá ${recovered.removed} việc đã kết thúc).`);
   const opts = recapSheetOptionsFromEnv(store);
-  const recap = opts ? new RecapSheetDispatcher(opts) : null;
+  // Số luồng recap đang online (mỗi luồng 1 workerId) = số video máy tải tải trước. Registry có sau khi mở API.
+  let registry: WorkerRegistry | null = null;
+  const recap = opts ? new RecapSheetDispatcher({ ...opts, lanes: () => registry?.list().filter((w) => w.health === "online").length ?? 1 }) : null;
   const hooks = recap?.hooks ?? {
     acceptResult: async () => {
       throw new Error("bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL)");
@@ -52,6 +54,7 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
     ...(recap ? { lookupRecap: (link: string) => recap.lookup(link) } : {}),
     ...(readToken ? { readToken } : {}),
   });
+  registry = server.workers;
   console.log(`[dist] API cho recap-worker: http://${config.distHost}:${server.port}`);
   const accounts = claudeBroker.accountCount();
   console.log(
@@ -61,6 +64,7 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   );
   if (recap) {
     recap.start();
+    if (opts!.fetcher) console.log("[dist] máy tải video gốc (FETCH_SERVER_URL): bật — link YouTube tải trước ở máy tải, xong mới giao worker.");
     console.log(`[dist] recap theo Google Sheet: bật (${opts!.tab ?? "film recap"}, lô ${opts!.batch ?? 10}, hết link mới đọc lại sau ${Math.round((opts!.idleMs ?? 600_000) / 60_000)} phút).`);
   } else {
     console.log("[dist] Chưa đặt RECAP_SHEET_URL — không đọc Google Sheet.");

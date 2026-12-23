@@ -8,6 +8,12 @@
  * Sổ storage/recap-sheet/state.json ghi MỌI link đã đưa vào (khoá theo video — linkKey): đã xếp / xong (kèm link video) / lỗi →
  * không đọc lại, không recap lại (kể cả link lỗi — muốn làm lại thì xoá mục đó trong sổ). Chỉ ĐỌC sheet, không ghi.
  * Bật khi bot là coordinator và có RECAP_SHEET_URL.
+ *
+ * Máy tải (FETCH_SERVER_URL — src/fetch/fetchServer.ts, máy IP nhà): link YouTube KHÔNG giao worker ngay — bot điều phối nhờ máy tải
+ * tải video gốc trước, xong mới giao việc kèm link file (payload.source; worker kéo file về, skill không gọi yt-dlp). Luôn tải
+ * trước số video = số luồng recap đang online (video đang tải + video đã có mà chưa worker nào nhận). Máy tải báo video không
+ * còn → báo lỗi luôn; lỗi khác / đợi quá FETCH_SERVER_WAIT_MIN → giao worker tự tải như cũ. Nhận video recap (hoặc việc lỗi hẳn)
+ * → báo máy tải xoá video gốc. Có máy tải thì đọc lô sheet kế khi mọi link đã gửi máy tải và còn thiếu video chờ sẵn.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +22,7 @@ import type { CoordinatorHooks, ResultMeta } from "./api";
 import type { DistTask, FailKind, TaskStore } from "./taskStore";
 import { fetchRecapSheet, linkKey, partLabel, recapHints, type SheetPart } from "../recap/sheet";
 import type { RecapLang } from "../recap/runRecap";
+import { fetchErrorUnavailable, sourceFetcherFromEnv, type FetchJobView, type RecapSource, type SourceFetcher } from "../fetch/fetchClient";
 
 export const RECAP_KIND = "recap";
 export const RECAP_PROVIDER = "claude";
@@ -27,6 +34,23 @@ export interface RecapTaskPayload {
   lang: RecapLang;
   extra: string;
   hints: string;
+  /** Video gốc máy tải đã tải sẵn — worker kéo về dùng luôn (không có → worker tự tải từ link). */
+  source?: RecapSource;
+}
+
+/**
+ * Video gốc nhờ máy tải: idle = chưa gửi máy tải, waiting = máy tải đang tải, ready = có file (đã / sẽ giao worker kèm source),
+ * skipped = thôi (máy tải lỗi / đợi quá lâu) — worker tự tải.
+ */
+export interface RecapFetchState {
+  status: "idle" | "waiting" | "ready" | "skipped";
+  id?: string;
+  /** Máy tải giữ video (nhiều máy tải — FETCH_SERVERS_FILE). */
+  server?: string;
+  requestedAt?: number;
+  info?: string;
+  size?: number;
+  error?: string;
 }
 
 export interface RecapItem {
@@ -46,6 +70,7 @@ export interface RecapItem {
   costUsd?: number;
   minutes?: number;
   error?: string;
+  fetch?: RecapFetchState;
   notified?: boolean;
   queuedAt: number;
   updatedAt: number;
@@ -75,6 +100,10 @@ export interface RecapSheetOptions {
   notify?: (text: string) => Promise<unknown>;
   now?: () => number;
   log?: (m: string) => void;
+  /** Máy tải video gốc (tuỳ chọn — sourceFetcherFromEnv). */
+  fetcher?: SourceFetcher | null;
+  /** Số luồng recap đang online (= số video tải trước). Mặc định 1. */
+  lanes?: () => number;
 }
 
 /** Tin nhắn kết quả: "🎬 Phim <tên> phần <k>: <link>" (phim 1 link: "🎬 Phim <tên>: <link>"). */
@@ -100,6 +129,8 @@ export interface RecapLookup {
   row?: number;
   videoTitle?: string;
   error?: string;
+  /** Trạng thái tải video gốc ở máy tải (khi dùng máy tải). */
+  fetch?: RecapFetchState["status"];
   updatedAt?: string;
 }
 
@@ -170,6 +201,7 @@ export class RecapSheetDispatcher {
       row: it.row,
       ...(it.videoTitle ? { videoTitle: it.videoTitle } : {}),
       ...(it.error ? { error: it.error } : {}),
+      ...(it.fetch ? { fetch: it.fetch.status } : {}),
       updatedAt: new Date(it.updatedAt).toISOString(),
     };
   }
@@ -197,9 +229,16 @@ export class RecapSheetDispatcher {
     this.ticking = true;
     try {
       const pending = this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
-      if (pending > 0) return 0;
-      const lost = this.items().filter((it) => it.status === "queued" && !this.liveTask(it.taskId));
+      if (this.opts.fetcher) {
+        await this.pumpFetches();
+        // Còn link chưa gửi máy tải / đã đủ video chờ sẵn cho các luồng → chưa đọc lô mới.
+        const queued = this.items().filter((it) => it.status === "queued");
+        if (queued.some((it) => it.fetch?.status === "idle")) return 0;
+        if (this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length + queued.filter((it) => it.fetch?.status === "waiting").length >= this.lanes()) return 0;
+      } else if (pending > 0) return 0;
+      const lost = this.items().filter((it) => it.status === "queued" && !this.liveTask(it.taskId) && it.fetch?.status !== "idle" && it.fetch?.status !== "waiting");
       if (lost.length) {
+        for (const it of lost) delete it.fetch; // máy tải hỏi lại (còn file thì xong ngay)
         await this.enqueue(lost.slice(0, this.batch));
         this.log(`xếp lại ${Math.min(lost.length, this.batch)} link đã xếp mà mất việc (bot điều phối khởi động lại / xoá việc).`);
         return Math.min(lost.length, this.batch);
@@ -240,14 +279,114 @@ export class RecapSheetDispatcher {
     return st === "pending" || st === "leased" || st === "done";
   }
 
+  private lanes(): number {
+    return Math.max(1, Math.floor(this.opts.lanes?.() ?? 1));
+  }
+
+  /**
+   * Đưa vào sổ + giao việc. Có máy tải mà link cần tải trước → chưa giao: đánh dấu idle, pumpFetches gửi máy tải theo số luồng,
+   * có video mới giao (dispatch).
+   */
   private async enqueue(items: RecapItem[], parts?: SheetPart[]): Promise<void> {
     const byKey = new Map(parts?.map((p) => [p.key, p]));
-    const tasks = items.map((it) => {
+    const direct: RecapItem[] = [];
+    for (const it of items) {
       // Số phần đã biết của phim có thể tăng khi đọc lại sheet → gợi ý theo lần đọc mới nhất.
       const p = byKey.get(it.key);
       if (p) Object.assign(it, { title: p.title, episode: p.episode, partIndex: p.partIndex, partCount: p.partCount, note: p.note, row: p.row });
       this.state.items[it.key] = it;
+      if (this.opts.fetcher?.wants(it.link)) it.fetch = { status: "idle" };
+      else direct.push(it);
+    }
+    await this.dispatch(direct);
+    if (this.opts.fetcher) await this.pumpFetches();
+  }
+
+  /**
+   * Máy tải: hỏi trạng thái video đang tải (xong → giao việc; video không còn → báo lỗi; lỗi khác / quá lâu → giao worker tự tải),
+   * rồi gửi thêm link cho đủ số video chờ sẵn = số luồng (đang tải + đã có mà việc chưa ai nhận).
+   */
+  private async pumpFetches(): Promise<void> {
+    const f = this.opts.fetcher;
+    if (!f) return;
+    const queued = () => this.items().filter((it) => it.status === "queued" && it.fetch);
+    for (const it of queued().filter((x) => x.fetch!.status === "waiting")) {
+      let job: FetchJobView | null = null;
+      try {
+        job = it.fetch!.id ? await f.status(it.fetch!.id, it.fetch!.server) : null;
+        if (!job) job = await f.request(it.link); // máy tải khởi động lại / mất việc → gửi lại
+      } catch (err) {
+        it.fetch!.error = err instanceof Error ? err.message : String(err);
+      }
+      await this.onFetchState(it, job);
+    }
+    // Chờ sẵn = video máy tải đang tải + việc recap đã giao mà chưa worker nào nhận.
+    let buffered = queued().filter((it) => it.fetch!.status === "waiting").length + this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
+    const idle = queued()
+      .filter((it) => it.fetch!.status === "idle")
+      .sort((a, b) => a.queuedAt - b.queuedAt || a.row - b.row);
+    for (const it of idle) {
+      if (buffered >= this.lanes()) break;
+      it.fetch = { status: "waiting", requestedAt: this.now() };
+      buffered++;
+      let job: FetchJobView | null = null;
+      try {
+        job = await f.request(it.link);
+        this.log(`nhờ máy tải ${job.server ?? ""} tải video gốc dòng ${it.row} (${job.id}): ${it.link}`);
+      } catch (err) {
+        it.fetch.error = err instanceof Error ? err.message : String(err);
+        this.log(`gửi máy tải lỗi (thử lại lượt sau): ${it.fetch.error}`);
+      }
+      await this.onFetchState(it, job);
+    }
+    this.save();
+  }
+
+  private async onFetchState(it: RecapItem, job: FetchJobView | null): Promise<void> {
+    const st = it.fetch!;
+    if (job) {
+      st.id = job.id;
+      if (job.server) st.server = job.server;
+      if (job.status === "done") {
+        Object.assign(st, { status: "ready", info: job.info, size: job.size, error: undefined });
+        this.log(`máy tải xong video gốc dòng ${it.row} (${((job.size ?? 0) / 1e6).toFixed(0)} MB) → giao việc recap.`);
+        await this.dispatch([it]);
+        return;
+      }
+      if (job.status === "failed") {
+        if (fetchErrorUnavailable(job.error)) {
+          st.status = "skipped";
+          await this.removeSource(it);
+          await this.failItem(it, `unavailable: video gốc không còn tải được (máy tải): ${(job.error ?? "").split("\n")[0]}`);
+          return;
+        }
+        Object.assign(st, { status: "skipped", error: job.error });
+        this.log(`máy tải lỗi dòng ${it.row} → giao worker tự tải: ${(job.error ?? "").split("\n")[0]}`);
+        await this.dispatch([it]);
+        return;
+      }
+    }
+    if (this.now() - (st.requestedAt ?? this.now()) > (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
+      st.status = "skipped";
+      this.log(`máy tải quá lâu chưa xong dòng ${it.row} → giao worker tự tải.`);
+      await this.dispatch([it]);
+    }
+  }
+
+  /** Báo máy tải xoá video gốc (đã có video recap / việc lỗi hẳn). Lỗi chỉ log. */
+  private async removeSource(it: RecapItem): Promise<void> {
+    if (!this.opts.fetcher || !it.fetch?.id) return;
+    await this.opts.fetcher.remove(it.fetch.id, it.fetch.server).catch((err) => this.log(`không báo được máy tải xoá ${it.fetch!.id}: ${err instanceof Error ? err.message : err}`));
+  }
+
+  /** Thêm việc recap vào hàng đợi worker (kèm video gốc nếu máy tải đã có). */
+  private async dispatch(items: RecapItem[]): Promise<void> {
+    if (!items.length) return;
+    const tasks = items.map((it) => {
       const payload: RecapTaskPayload = { link: it.link, lang: this.lang, extra: "", hints: recapHints(it) };
+      if (it.fetch?.status === "ready" && it.fetch.id && this.opts.fetcher) {
+        payload.source = this.opts.fetcher.source({ id: it.fetch.id, server: it.fetch.server, status: "done", info: it.fetch.info, size: it.fetch.size });
+      }
       return {
         taskId: it.taskId,
         kind: RECAP_KIND,
@@ -292,6 +431,7 @@ export class RecapSheetDispatcher {
     item.status = "done";
     item.updatedAt = this.now();
     this.save();
+    await this.removeSource(item);
     if (!item.notified) {
       await this.send(recapDoneMessage(item));
       item.notified = true;
@@ -306,8 +446,13 @@ export class RecapSheetDispatcher {
     // Còn lượt thử (pending lại) / tài khoản hết lượt (trả lại hàng đợi) → chưa báo.
     if (st !== "failed" && st !== "blocked") return;
     if (st === "blocked") await this.store.cancelTask(task.taskId);
+    await this.removeSource(item);
+    await this.failItem(item, `${kind}: ${error.split("\n")[0].slice(0, 500)}`);
+  }
+
+  private async failItem(item: RecapItem, error: string): Promise<void> {
     item.status = "failed";
-    item.error = `${kind}: ${error.split("\n")[0].slice(0, 500)}`;
+    item.error = error;
     item.updatedAt = this.now();
     this.save();
     const label = partLabel(item);
@@ -349,5 +494,6 @@ export function recapSheetOptionsFromEnv(store: TaskStore): RecapSheetOptions | 
     lang,
     batch: Number(process.env.RECAP_SHEET_BATCH ?? 10) || 10,
     idleMs: (Number(process.env.RECAP_SHEET_IDLE_MIN ?? 10) || 10) * 60_000,
+    fetcher: sourceFetcherFromEnv(),
   };
 }

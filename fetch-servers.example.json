@@ -1,0 +1,15 @@
+[
+  {
+    "name": "nha-ha-noi",
+    "url": "http://100.101.12.34:8795",
+    "token": "<FETCH_SERVER_TOKEN của máy nha-ha-noi>",
+    "sites": ["youtube"]
+  },
+  {
+    "name": "nha-hcm",
+    "url": "http://100.88.45.67:8795",
+    "token": "<FETCH_SERVER_TOKEN của máy nha-hcm>",
+    "sites": ["youtube", "facebook", "tiktok"],
+    "publicUrl": "http://nha-hcm.tail1234.ts.net:8795"
+  }
+]

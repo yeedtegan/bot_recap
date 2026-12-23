@@ -21,6 +21,8 @@
 #   PO Token tự dùng nếu máy cài plugin bgutil-ytdlp-pot-provider (deploy/setup-vps.sh).
 # - RECAP_VIDEO_INFO_FILE (recap-worker đặt): ghi dòng INFO (tên | trang | độ dài) vào file này — worker lấy tiêu đề video từ
 #   đây, không gọi yt-dlp riêng để lấy tiêu đề.
+# - RECAP_SOURCE_FILE (recap-worker đặt khi bot điều phối đã nhờ máy tải tải sẵn video gốc): dùng luôn file này, KHÔNG gọi yt-dlp
+#   (không cần cookie); RECAP_SOURCE_INFO = dòng INFO tương ứng.
 set -euo pipefail
 LINK="$1"; OUT_DIR="${2:-$HOME/Downloads}"
 if [ "$(uname)" = Darwin ]; then
@@ -31,6 +33,17 @@ else
 	command -v ffmpeg >/dev/null || { echo "Thiếu ffmpeg (chạy lại setup VPS)" >&2; exit 1; }
 fi
 mkdir -p "$OUT_DIR"
+
+if [ -n "${RECAP_SOURCE_FILE:-}" ] && [ -s "$RECAP_SOURCE_FILE" ]; then
+	FILE="$OUT_DIR/$(basename "$RECAP_SOURCE_FILE")"
+	[ "$FILE" -ef "$RECAP_SOURCE_FILE" ] || ln -f "$RECAP_SOURCE_FILE" "$FILE" 2>/dev/null || cp -f "$RECAP_SOURCE_FILE" "$FILE"
+	echo "Video gốc đã tải sẵn (máy tải) — không gọi yt-dlp" >&2
+	[ -n "${RECAP_SOURCE_INFO:-}" ] && echo "$RECAP_SOURCE_INFO"
+	ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of csv=p=0 "$FILE" | tr '\n' ' '
+	echo
+	echo "$FILE"
+	exit 0
+fi
 
 OPTS=(--no-playlist --sleep-requests 1)
 COOKIE_OPTS=()

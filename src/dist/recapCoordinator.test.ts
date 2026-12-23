@@ -8,6 +8,9 @@ import { startCoordinatorServer } from "./api";
 import { RECAP_KIND, RecapSheetDispatcher, recapDoneMessage, recapTaskId, type RecapTaskPayload } from "./recapCoordinator";
 import { RecapWorker, parseRecapPayload } from "./recapWorker";
 import type { SheetPart } from "../recap/sheet";
+import type { FetchJobView, SourceFetcher } from "../fetch/fetchClient";
+import http from "node:http";
+import { once } from "node:events";
 
 /** Test recap theo Google Sheet: bot điều phối ↔ recap-worker qua HTTP thật, sheet + Claude giả lập, file trong thư mục tạm. */
 
@@ -17,7 +20,7 @@ function part(n: number, title: string, partIndex: number, partCount: number, no
   return { key: `yt:vid${n}`, link: `https://www.youtube.com/watch?v=vid${n}`, title, partIndex, partCount, note, row: n + 1 };
 }
 
-async function setup(parts: SheetPart[], opts: { batch?: number } = {}) {
+async function setup(parts: SheetPart[], opts: { batch?: number; fetcher?: SourceFetcher; lanes?: () => number } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "dist-recap-"));
   const store = await TaskStore.open(path.join(root, "tasks.json"));
   let now = 1_000_000;
@@ -45,6 +48,8 @@ async function setup(parts: SheetPart[], opts: { batch?: number } = {}) {
     notify: async (t) => sent.push(t),
     now: () => now,
     log: () => {},
+    fetcher: opts.fetcher,
+    lanes: opts.lanes,
   });
   return {
     root,
@@ -533,5 +538,123 @@ test("cookies đã biết là hết phiên → việc sau đợi cookies luôn, 
     assert.equal(runs, 2);
   } finally {
     await server.close();
+  }
+});
+
+/** Máy tải giả: việc theo link (j<số cuối link>), test đổi trạng thái bằng jobs.set. */
+function fakeFetcher(base = "http://fetch") {
+  const jobs = new Map<string, FetchJobView>();
+  const requested: string[] = [];
+  const removed: string[] = [];
+  const fetcher: SourceFetcher = {
+    wants: (l) => l.includes("youtube"),
+    request: async (l) => {
+      const id = `j${l.slice(-1)}`;
+      requested.push(id);
+      if (!jobs.has(id)) jobs.set(id, { id, status: "downloading" });
+      return jobs.get(id)!;
+    },
+    status: async (id) => jobs.get(id) ?? null,
+    source: (j) => ({ url: `${base}/files/${j.id}.mp4`, token: "fetch-token", ...(j.info ? { info: j.info } : {}), ...(j.size ? { size: j.size } : {}) }),
+    remove: async (id) => {
+      removed.push(id);
+    },
+    maxWaitMs: 3600_000,
+  };
+  return { jobs, requested, removed, fetcher };
+}
+
+test("máy tải: tải trước số video = số luồng, xong mới giao việc kèm source; video không còn → báo lỗi; lỗi khác → worker tự tải; nhận recap → xoá video gốc", async () => {
+  const f = fakeFetcher();
+  const parts = [1, 2, 3, 4, 5].map((n) => part(n, `Phim ${n}`, 1, 1));
+  const s = await setup(parts, { batch: 5, fetcher: f.fetcher, lanes: () => 2 });
+  await s.disp.tick();
+  assert.deepEqual(f.requested, ["j1", "j2"], "2 luồng → chỉ nhờ tải 2 video");
+  assert.equal(s.store.list({}).length, 0, "chưa có video → chưa giao worker");
+
+  f.jobs.set("j1", { id: "j1", status: "done", info: "INFO Tên 1 | Kênh | 1:00", size: 123 });
+  f.jobs.set("j2", { id: "j2", status: "failed", error: "ERROR: [youtube] vid2: Video unavailable. This video has been removed by the uploader" });
+  await s.disp.tick();
+  const t1 = s.store.get(recapTaskId("yt:vid1"))!;
+  assert.equal(t1.status, "pending");
+  assert.deepEqual((t1.payload as RecapTaskPayload).source, { url: "http://fetch/files/j1.mp4", token: "fetch-token", info: "INFO Tên 1 | Kênh | 1:00", size: 123 });
+  assert.equal(s.disp.lookup(parts[1].link).status, "failed");
+  assert.ok(s.sent.some((m) => m.startsWith("❌") && m.includes("Phim 2")));
+  assert.ok(f.removed.includes("j2"));
+  assert.equal(s.store.get(recapTaskId("yt:vid2")), undefined, "video không còn → không giao worker");
+  // 1 video chờ sẵn (j1) → nhờ tải thêm 1 cho đủ 2.
+  assert.deepEqual(f.requested, ["j1", "j2", "j3"]);
+
+  f.jobs.set("j3", { id: "j3", status: "failed", error: "ERROR: unable to download video data: HTTP Error 403: Forbidden" });
+  await s.disp.tick();
+  const t3 = s.store.get(recapTaskId("yt:vid3"))!;
+  assert.equal(t3.status, "pending");
+  assert.equal((t3.payload as RecapTaskPayload).source, undefined, "máy tải lỗi → worker tự tải");
+  assert.equal(f.requested.length, 3, "đã đủ 2 việc chờ sẵn (j1, j3 chưa ai nhận) → chưa nhờ tải thêm");
+
+  // Worker nhận + nộp video recap việc 1 → báo máy tải xoá video gốc j1.
+  const lease = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+  assert.equal(lease?.task.taskId, t1.taskId);
+  const tmp = path.join(s.root, "r.mp4");
+  await fs.writeFile(tmp, Buffer.alloc(200_000, 1));
+  await s.disp.hooks.acceptResult(lease!.task, "", tmp, { bytes: 200_000, ext: "mp4", info: {} } as never);
+  await s.store.complete(t1.taskId, "w");
+  await s.disp.hooks.onComplete!(lease!.task, "w");
+  assert.ok(f.removed.includes("j1"));
+  assert.equal(s.disp.lookup(parts[0].link).status, "done");
+  await s.disp.tick();
+  assert.deepEqual(f.requested, ["j1", "j2", "j3", "j4"], "việc 1 đã nhận → còn 1 chờ sẵn → nhờ tải thêm 1");
+});
+
+test("worker: việc có video tải sẵn → kéo file từ máy tải, skill nhận RECAP_SOURCE_FILE, không đợi cookies đã chết", async () => {
+  // Máy tải giả: phát file cần token, hỗ trợ Range.
+  const video = Buffer.alloc(300_000, 9);
+  const { createFileHandler } = await import("../files/fileServer");
+  const serveDir = await fs.mkdtemp(path.join(os.tmpdir(), "fetch-serve-"));
+  await fs.writeFile(path.join(serveDir, "j1.mp4"), video);
+  const serve = createFileHandler(serveDir);
+  const fileServer = http.createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer fetch-token") return void res.writeHead(401).end();
+    req.url = (req.url ?? "").replace(/^\/files/, "");
+    serve(req, res);
+  });
+  fileServer.listen(0, "127.0.0.1");
+  await once(fileServer, "listening");
+  const f = fakeFetcher(`http://127.0.0.1:${(fileServer.address() as { port: number }).port}`);
+  f.jobs.set("j1", { id: "j1", status: "done", info: "INFO Tên video gốc | Kênh | 1:00", size: video.length });
+  const s = await setup([part(1, "Phim A", 1, 1)], { fetcher: f.fetcher });
+  const server = await startCoordinatorServer({
+    store: s.store, hooks: s.disp.hooks, token: TOKEN,
+    uploadDir: path.join(s.root, "upload"), port: 0, host: "127.0.0.1",
+  });
+  try {
+    await s.disp.tick();
+    const workDir = path.join(s.root, "w");
+    // Cookies YouTube đã biết là chết — có video tải sẵn thì không cần đợi.
+    await fs.mkdir(path.join(workDir, "cookies-dead"), { recursive: true });
+    await fs.writeFile(path.join(workDir, "cookies-dead", "src-worker.json"), JSON.stringify({ youtube: { at: 1, notified: true } }));
+    let seen: { file?: string; info?: string; bytes?: number } = {};
+    const w = new RecapWorker({
+      baseUrl: `http://127.0.0.1:${server.port}`, token: TOKEN, workerId: "src-worker", workDir,
+      heartbeatMs: 60_000, log: () => {}, checkReady: async () => "ok",
+      cookies: { siteOf: () => "youtube", renewedSince: () => false, failureSite: () => null },
+      run: async (_p, o) => {
+        const file = o.env?.RECAP_SOURCE_FILE;
+        seen = { file, info: o.env?.RECAP_SOURCE_INFO, bytes: file ? (await fs.stat(file)).size : 0 };
+        await fs.mkdir(o.workDir, { recursive: true });
+        const out = path.join(o.workDir, "recap.mp4");
+        await fs.writeFile(out, Buffer.alloc(200_000, 7));
+        return { video: out, answer: "xong", minutes: 1 };
+      },
+    });
+    assert.equal(await w.runOnce(), "done");
+    assert.equal(seen.bytes, video.length);
+    assert.equal(seen.info, "INFO Tên video gốc | Kênh | 1:00");
+    assert.equal(s.disp.lookup(part(1, "", 1, 1).link).videoTitle, "Tên video gốc");
+    assert.ok(f.removed.includes("j1"), "nhận video recap → máy tải xoá video gốc");
+    await assert.rejects(fs.stat(seen.file!), "xong việc → xoá video gốc trên worker");
+  } finally {
+    await server.close();
+    fileServer.close();
   }
 });

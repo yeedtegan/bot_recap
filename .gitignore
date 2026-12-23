@@ -7,3 +7,5 @@
 # skill: thư viện cài trên từng máy, binary OCR macOS tự biên dịch lần đầu
 skills/*/node_modules/
 skills/*/scripts/ocr
+# danh sách máy tải video (chứa token) — mẫu: fetch-servers.example.json
+fetch-servers.json

@@ -64,6 +64,33 @@ danh sách phát, để công khai, rồi ghi sổ. Cách này không bị giớ
 - Cài skill cho Claude Code trên máy đó: `ln -s <repo>/skills/youtube-studio-upload ~/.claude/skills/`, rồi nói với Claude
   "upload các phim recap lên YouTube" (cho Claude địa chỉ ssh của VPS bot).
 
+## Máy tải video gốc (fetch-server)
+
+VPS hay bị YouTube chặn ("Sign in to confirm you're not a bot") và cookie chết nhanh. Máy có IP nhà tải thay:
+1. Bot điều phối đọc sheet; link thuộc nguồn của máy tải (mặc định YouTube) **chưa giao worker** mà gửi sang máy tải.
+2. Máy tải xếp hàng, tải **2 video song song** (`FETCH_SERVER_CONCURRENCY`), mặc định ≤ 720p.
+3. Video xong thì bot điều phối mới giao việc cho worker, kèm link file trên đúng máy đã tải. Worker kéo file về (tải tiếp khi
+   đứt mạng), `download.sh` dùng luôn file đó, không gọi yt-dlp, không cần cookie.
+4. Bot điều phối luôn giữ số video chờ sẵn = số luồng recap đang online (video đang tải + việc đã giao chưa ai nhận).
+5. Nhận video recap (hoặc việc lỗi hẳn) thì báo máy tải xoá video gốc. Máy tải báo video không còn thì báo lỗi luôn; lỗi khác
+   hoặc quá `FETCH_SERVER_WAIT_MIN` thì giao worker tự tải như cũ.
+
+Nhiều máy tải: chép `fetch-servers.example.json` thành `fetch-servers.json`, điền máy + token, rồi đặt
+`FETCH_SERVERS_FILE=./fetch-servers.json` trong `.env` bot điều phối. Mỗi máy có `sites` riêng (youtube, facebook, tiktok, all, tên
+miền). Bot chia link cho máy nhận nguồn đó và đang giữ ít việc nhất; máy không với tới thì sang máy kế.
+
+**Cài máy tải** (Mac / Linux có IP nhà, nên nối Tailscale cùng mạng với bot và worker):
+```bash
+git clone <repo> && cd bot_recap && npm install
+brew install yt-dlp ffmpeg              # hoặc apt install ffmpeg && pip install -U yt-dlp
+echo 'FETCH_SERVER_TOKEN=<bí mật ≥16 ký tự>' >> .env
+echo 'FETCH_SERVER_HOST=<ip tailscale máy này>' >> .env
+pm2 start npm --name fetch-server -- run fetch-server && pm2 save
+curl http://<ip tailscale>:8795/health   # {"ok":true}
+```
+Rồi ở bot điều phối đặt `FETCH_SERVER_URL` + `FETCH_SERVER_TOKEN` (hoặc `FETCH_SERVERS_FILE`) và khởi động lại bot. Worker không cần
+cấu hình thêm, nhưng phải với tới máy tải (cùng Tailscale) và chạy code mới.
+
 ## Tài khoản Claude
 
 Bot điều phối recap **tự chia tài khoản Claude** cho các recap-worker, không dùng kho của bot cũ:
@@ -99,6 +126,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 | `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
+| `src/fetch/` | máy tải video gốc: `fetchServer.ts` (server, hàng đợi yt-dlp), `fetchClient.ts` (bot điều phối gọi các máy tải) |
 | `src/youtube/` | `uploadPlan.ts` (sheet + sổ recap → danh sách, phần liền mạch cần upload), `youtubeApi.ts` (YouTube Data API: upload, danh sách phát) |
 | `skills/` | skill `recap-phim`, `recap-reel-en` (SKILL.md, references, scripts, nhạc), `youtube-studio-upload` (upload qua YouTube Studio) |
 | `deploy/` | `deploy.sh`, `setup-vps.sh`, `run-recap.sh` (chạy tay ngoài bot, có ghi chi phí) |
