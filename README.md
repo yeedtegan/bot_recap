@@ -102,6 +102,20 @@ curl http://<ip tailscale>:8795/health   # {"ok":true}
 Rồi ở bot điều phối đặt `FETCH_SERVER_URL` + `FETCH_SERVER_TOKEN` (hoặc `FETCH_SERVERS_FILE`) và khởi động lại bot. Worker không cần
 cấu hình thêm, nhưng phải với tới máy tải (cùng Tailscale) và chạy code mới.
 
+Máy tải trên **Windows** (chạy nền bằng Task Scheduler, tự chạy lại khi lỗi / khi đăng nhập): clone repo, mở PowerShell
+**Run as Administrator** trong thư mục repo:
+```powershell
+$env:TS_AUTHKEY = "tskey-auth-…"   # tuỳ chọn: cài + vào mạng Tailscale bằng auth key (hoặc -TailscaleAuthKey)
+powershell -ExecutionPolicy Bypass -File scripts\windows\fetch-server.ps1 setup -Concurrency 1 -CookiesBrowser firefox
+powershell -ExecutionPolicy Bypass -File scripts\windows\fetch-server.ps1 status    # start | stop | restart | logs | uninstall
+```
+`setup` cài + kết nối Tailscale bằng auth key (máy chưa vào mạng; tên máy `fetch-<tên máy>`, đổi bằng `-TailscaleHostname`),
+cài Node / yt-dlp / ffmpeg (winget) nếu thiếu, `npm ci`, ghi `FETCH_SERVER_*` vào `.env` (host mặc định IP Tailscale, token
+giữ cũ hoặc tự tạo), mở tường lửa, tạo tác vụ `RecapFetchServer`, rồi in dòng khai cho `fetch-servers.json`. Mặc định chạy khi đăng
+nhập; `-AtStartup` chạy khi bật máy (không cần đăng nhập, nhưng không đọc được cookie trình duyệt — dùng `-CookiesFile`). Chrome / Edge
+trên Windows mã hoá cookie kiểu App-Bound nên yt-dlp thường không đọc được: dùng Firefox hoặc file cookies. Log:
+`storage\fetch-server-logs\fetch-server.log`.
+
 YouTube báo `Sign in to confirm you're not a bot` ở máy tải → cho máy tải đọc cookie thẳng từ trình duyệt (luôn là cookie mới nhất,
 không lo file cookie chết): đăng nhập tài khoản YouTube **phụ** trên Chrome của máy tải, thử trước
 `yt-dlp --cookies-from-browser chrome --skip-download --print title "<link>"` (macOS hỏi Keychain → "Always Allow"), rồi đặt
