@@ -17,7 +17,17 @@ export interface WorkerInfo {
   version?: string;
   startedAt?: number;
   /** Việc đang làm + bước + lúc tiến triển gần nhất (do worker báo). */
-  task?: { taskId?: string; phase?: string; progressAt?: number; detail?: string };
+  task?: {
+    taskId?: string;
+    phase?: string;
+    progressAt?: number;
+    detail?: string;
+    /** Lúc worker bắt đầu việc này. */
+    startedAt?: number;
+    /** File mới nhất trong thư mục việc (tên tương đối) + lúc ghi — biết lượt Claude đang tới bước nào. */
+    latestFile?: string;
+    latestAt?: number;
+  };
   /** Tình trạng từng provider: "ok" | "down" | "logged_out" | "limited:<giờ reset>"... */
   providers?: Record<string, string>;
   load?: Record<string, number>;
@@ -114,7 +124,15 @@ function sanitizeInfo(info: WorkerInfo): WorkerInfo {
   if (str(info.version)) out.version = str(info.version, 64);
   if (num(info.startedAt) !== undefined) out.startedAt = num(info.startedAt);
   if (info.task && typeof info.task === "object") {
-    out.task = { taskId: str(info.task.taskId), phase: str(info.task.phase, 40), progressAt: num(info.task.progressAt), detail: str(info.task.detail) };
+    out.task = {
+      taskId: str(info.task.taskId),
+      phase: str(info.task.phase, 40),
+      progressAt: num(info.task.progressAt),
+      detail: str(info.task.detail),
+      startedAt: num(info.task.startedAt),
+      latestFile: str(info.task.latestFile, 120),
+      latestAt: num(info.task.latestAt),
+    };
   }
   if (info.providers && typeof info.providers === "object") {
     out.providers = {};

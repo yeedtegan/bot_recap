@@ -110,6 +110,32 @@ class CookieWaitAbortedError extends Error {}
 /** Video gốc đã bị xoá / riêng tư — báo lỗi "unavailable" (không thử lại, không đợi cookies). */
 class VideoUnavailableError extends Error {}
 
+/**
+ * File mới nhất trong thư mục việc (sâu tối đa 3 cấp, bỏ .turns / node_modules / venv / thư mục ẩn) → tên tương đối + lúc ghi.
+ * Heartbeat báo lên để xem lượt Claude đang tới bước nào (video gốc → phụ đề → kịch bản → giọng đọc → recap.mp4).
+ */
+export async function latestFileIn(dir: string): Promise<{ latestFile?: string; latestAt?: number }> {
+  let best: { file: string; at: number } | null = null;
+  let seen = 0;
+  const walk = async (d: string, depth: number): Promise<void> => {
+    const entries = await fs.promises.readdir(d, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (++seen > 5000) return;
+      if (e.name.startsWith(".") || e.name === "node_modules" || /^(venv|\.?venv|__pycache__)$/.test(e.name)) continue;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (depth < 3) await walk(full, depth + 1);
+      } else if (e.isFile()) {
+        const st = await fs.promises.stat(full).catch(() => null);
+        if (st && (!best || st.mtimeMs > best.at)) best = { file: path.relative(dir, full), at: st.mtimeMs };
+      }
+    }
+  };
+  await walk(dir, 1);
+  const b = best as { file: string; at: number } | null;
+  return b ? { latestFile: b.file.slice(0, 120), latestAt: Math.round(b.at) } : {};
+}
+
 /** payload từ bot điều phối → RecapTaskPayload (sai → ném lỗi). */
 export function parseRecapPayload(v: unknown): RecapTaskPayload {
   const p = v as Partial<RecapTaskPayload> | null;
@@ -177,7 +203,17 @@ export class RecapWorker {
   private ready = "unknown";
   private readyCheckedAt = 0;
   private pausedUntil = 0;
-  private current: { taskId: string; leaseToken: string; phase: string; progressAt: number; detail?: string; cancelled: boolean } | null = null;
+  private current: {
+    taskId: string;
+    leaseToken: string;
+    phase: string;
+    progressAt: number;
+    detail?: string;
+    cancelled: boolean;
+    /** Lúc bắt đầu việc + thư mục việc (heartbeat báo file mới nhất trong đó). */
+    startedAt: number;
+    dir?: string;
+  } | null = null;
   private stopMode: "drain" | "now" | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private wake: (() => void) | null = null;
@@ -291,8 +327,8 @@ export class RecapWorker {
   }
 
   private async process(task: LeasedTask): Promise<"done" | "failed" | "cancelled"> {
-    this.current = { taskId: task.taskId, leaseToken: task.leaseToken, phase: "starting", progressAt: Date.now(), cancelled: false };
     const taskDir = path.join(this.opts.workDir, "tasks", task.taskId.replace(/[^A-Za-z0-9_.-]/g, "_"));
+    this.current = { taskId: task.taskId, leaseToken: task.leaseToken, phase: "starting", progressAt: Date.now(), cancelled: false, startedAt: Date.now(), dir: taskDir };
     /** Worker bị dừng giữa chừng → giữ thư mục để khởi động lại làm tiếp. */
     let keepDir = false;
     /** download.sh ghi dòng INFO vào đây (ngoài thư mục việc — skill dọn thư mục việc trước khi xong). */
@@ -538,7 +574,9 @@ export class RecapWorker {
       state: this.stopMode ? "paused" : cur ? "busy" : "idle",
       version: this.opts.version,
       startedAt: this.startedAt,
-      task: cur ? { taskId: cur.taskId, phase: cur.phase, progressAt: cur.progressAt, detail: cur.detail } : undefined,
+      task: cur
+        ? { taskId: cur.taskId, phase: cur.phase, progressAt: cur.progressAt, detail: cur.detail, startedAt: cur.startedAt, ...(cur.dir ? await latestFileIn(cur.dir) : {}) }
+        : undefined,
       providers: { [RECAP_PROVIDER]: paused ? `limited:${new Date(this.pausedUntil).toLocaleTimeString()}` : this.ready },
     };
     const res = await this.request("POST", "/dist/heartbeat", { workerId: this.opts.workerId, ...this.identity(), info, ...(cur ? { taskId: cur.taskId, leaseToken: cur.leaseToken } : {}) });

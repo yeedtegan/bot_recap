@@ -130,7 +130,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 |---|---|
 | `src/index.ts`, `src/bot.ts` | khởi động, nút và hội thoại Telegram |
 | `src/recap/` | `runRecap.ts` (1 lần recap), `recapQueue.ts` (hàng đợi nút recap), `sheet.ts` (đọc Google Sheet), `filmStatus.ts` (tra phim theo dòng) |
-| `src/dist/` | bot điều phối recap: `api.ts` (HTTP cho worker), `taskStore.ts`, `recapCoordinator.ts` (sheet → việc → link vào nhóm), `recapWorker.ts` |
+| `src/dist/` | bot điều phối recap: `api.ts` (HTTP cho worker), `taskStore.ts`, `recapCoordinator.ts` (sheet → việc → link vào nhóm), `recapWorker.ts`, `workerStatus.ts` (báo cáo tiến độ) |
 | `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
@@ -145,6 +145,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 npm run typecheck
 npm test                        # node:test (tsx --test 'src/**/*.test.ts')
 npm run youtube-upload -- --dry-run   # danh sách phim + link recap, kế hoạch upload YouTube
+npm run -s worker-status -- --watch   # máy bot điều phối: worker đang làm phim nào, bước nào, bao lâu; hàng đợi; cảnh báo treo
 npm run -s film-status -- 3,9         # máy bot điều phối: phim ở dòng 3, 9 trên sheet — từng phần xong chưa, link recap (12-20: khoảng dòng; --json)
 ```
 
