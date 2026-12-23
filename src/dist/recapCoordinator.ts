@@ -14,6 +14,8 @@
  * trước số video = số luồng recap đang online (video đang tải + video đã có mà chưa worker nào nhận). Máy tải báo video không
  * còn → báo lỗi luôn; lỗi khác / đợi quá FETCH_SERVER_WAIT_MIN → giao worker tự tải như cũ. Nhận video recap (hoặc việc lỗi hẳn)
  * → báo máy tải xoá video gốc. Có máy tải thì đọc lô sheet kế khi mọi link đã gửi máy tải và còn thiếu video chờ sẵn.
+ * Việc đã giao worker TỰ TẢI (giao trước khi bật máy tải) mà chưa ai nhận, hoặc worker đang đứng đợi cookies → rút lại, đưa
+ * qua máy tải (worker đang đợi nhận lệnh huỷ ở heartbeat kế). Việc đang recap bình thường không đụng tới.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -104,6 +106,8 @@ export interface RecapSheetOptions {
   fetcher?: SourceFetcher | null;
   /** Số luồng recap đang online (= số video tải trước). Mặc định 1. */
   lanes?: () => number;
+  /** Mã việc mà worker đang giữ nhưng đứng đợi cookies (worker báo qua heartbeat) — có máy tải thì rút lại. */
+  waitingCookies?: () => Iterable<string>;
 }
 
 /** Tin nhắn kết quả: "🎬 Phim <tên> phần <k>: <link>" (phim 1 link: "🎬 Phim <tên>: <link>"). */
@@ -230,6 +234,7 @@ export class RecapSheetDispatcher {
     try {
       const pending = this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
       if (this.opts.fetcher) {
+        await this.reroute();
         await this.pumpFetches();
         // Còn link chưa gửi máy tải / đã đủ video chờ sẵn cho các luồng → chưa đọc lô mới.
         const queued = this.items().filter((it) => it.status === "queued");
@@ -300,6 +305,31 @@ export class RecapSheetDispatcher {
     }
     await this.dispatch(direct);
     if (this.opts.fetcher) await this.pumpFetches();
+  }
+
+  /**
+   * Việc giao worker tự tải trước khi bật máy tải (mục chưa có `fetch`): chưa ai nhận, hoặc worker đang đợi cookies → huỷ việc,
+   * đánh dấu idle để pumpFetches đưa qua máy tải. Trả về số việc rút lại.
+   */
+  async reroute(): Promise<number> {
+    const f = this.opts.fetcher;
+    if (!f) return 0;
+    const stuck = new Set(this.opts.waitingCookies?.() ?? []);
+    const moved: RecapItem[] = [];
+    for (const it of this.items()) {
+      if (it.status !== "queued" || it.fetch || !f.wants(it.link)) continue;
+      const t = this.store.get(it.taskId);
+      if (!t || (t.payload as RecapTaskPayload | null)?.source) continue;
+      if (t.status !== "pending" && !(t.status === "leased" && stuck.has(t.taskId))) continue;
+      await this.store.cancelTask(t.taskId);
+      it.fetch = { status: "idle" };
+      moved.push(it);
+    }
+    if (moved.length) {
+      this.save();
+      this.log(`rút ${moved.length} việc (chưa ai nhận / worker đang đợi cookies) → đưa qua máy tải: ${moved.map((it) => `dòng ${it.row}`).join(", ")}.`);
+    }
+    return moved.length;
   }
 
   /**

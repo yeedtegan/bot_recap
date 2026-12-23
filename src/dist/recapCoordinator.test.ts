@@ -20,7 +20,7 @@ function part(n: number, title: string, partIndex: number, partCount: number, no
   return { key: `yt:vid${n}`, link: `https://www.youtube.com/watch?v=vid${n}`, title, partIndex, partCount, note, row: n + 1 };
 }
 
-async function setup(parts: SheetPart[], opts: { batch?: number; fetcher?: SourceFetcher; lanes?: () => number } = {}) {
+async function setup(parts: SheetPart[], opts: { batch?: number; fetcher?: SourceFetcher; lanes?: () => number; waitingCookies?: () => string[] } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "dist-recap-"));
   const store = await TaskStore.open(path.join(root, "tasks.json"));
   let now = 1_000_000;
@@ -50,6 +50,7 @@ async function setup(parts: SheetPart[], opts: { batch?: number; fetcher?: Sourc
     log: () => {},
     fetcher: opts.fetcher,
     lanes: opts.lanes,
+    waitingCookies: opts.waitingCookies,
   });
   return {
     root,
@@ -657,4 +658,37 @@ test("worker: việc có video tải sẵn → kéo file từ máy tải, skill 
     await server.close();
     fileServer.close();
   }
+});
+
+test("bật máy tải sau: việc đã giao worker tự tải mà chưa ai nhận / worker đang đợi cookies → rút lại, tải qua máy tải; việc đang recap giữ nguyên", async () => {
+  const parts = [1, 2, 3, 4].map((n) => part(n, `Phim ${n}`, 1, 1));
+  // Lúc đầu chưa có máy tải: 4 việc giao thẳng worker.
+  const s0 = await setup(parts, { batch: 4 });
+  await s0.disp.tick();
+  const ids = parts.map((p) => recapTaskId(p.key));
+  const l1 = await s0.store.lease("w1", ["claude"], [RECAP_KIND]); // việc 1: đang recap bình thường
+  const l2 = await s0.store.lease("w2", ["claude"], [RECAP_KIND]); // việc 2: worker đứng đợi cookies
+  assert.deepEqual([l1?.task.taskId, l2?.task.taskId], [ids[0], ids[1]]);
+
+  // Bot khởi động lại, có máy tải (cùng sổ + hàng đợi).
+  const f = fakeFetcher();
+  const disp = new RecapSheetDispatcher({
+    store: s0.store, sheetUrl: "x", batch: 4, statePath: path.join(s0.root, "state.json"),
+    readSheet: async () => parts, notify: async () => {}, log: () => {},
+    fetcher: f.fetcher, lanes: () => 4, waitingCookies: () => [ids[1]],
+  });
+  await disp.tick();
+  assert.equal(s0.store.get(ids[0])?.status, "leased", "đang recap → không đụng");
+  assert.equal(s0.store.get(ids[1])?.status, "cancelled", "đợi cookies → huỷ (worker nhận lệnh dừng ở heartbeat)");
+  assert.equal(s0.store.get(ids[2])?.status, "cancelled");
+  assert.deepEqual(f.requested.sort(), ["j2", "j3", "j4"]);
+  assert.equal(disp.lookup(parts[1].link).fetch, "waiting");
+
+  // Máy tải xong → giao lại cùng mã việc, kèm source.
+  f.jobs.set("j2", { id: "j2", status: "done", size: 5 });
+  await disp.tick();
+  const t2 = s0.store.get(ids[1])!;
+  assert.equal(t2.status, "pending");
+  assert.equal((t2.payload as RecapTaskPayload).source?.url, "http://fetch/files/j2.mp4");
+  assert.equal(await disp.reroute(), 0, "việc đã có video tải sẵn → không rút lại nữa");
 });

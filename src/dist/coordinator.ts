@@ -37,7 +37,14 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   const opts = recapSheetOptionsFromEnv(store);
   // Số luồng recap đang online (mỗi luồng 1 workerId) = số video máy tải tải trước. Registry có sau khi mở API.
   let registry: WorkerRegistry | null = null;
-  const recap = opts ? new RecapSheetDispatcher({ ...opts, lanes: () => registry?.list().filter((w) => w.health === "online").length ?? 1 }) : null;
+  const recap = opts
+    ? new RecapSheetDispatcher({
+        ...opts,
+        lanes: () => registry?.list().filter((w) => w.health === "online").length ?? 1,
+        // Worker báo đang đứng đợi cookies → có máy tải thì bot rút việc lại, tải qua máy tải.
+        waitingCookies: () => (registry?.list() ?? []).filter((w) => w.task?.phase === "waiting_cookies" && w.task.taskId).map((w) => w.task!.taskId!),
+      })
+    : null;
   const hooks = recap?.hooks ?? {
     acceptResult: async () => {
       throw new Error("bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL)");
