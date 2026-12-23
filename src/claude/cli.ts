@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config";
 import { findCliBin } from "./cliBin";
+import { SUBSCRIPTION_DISABLED_TEXT } from "./brokerServer";
 import { BrokerNoAccountError, BrokerUnavailableError, brokerConfig, getLocalClaudeBroker, localBrokerClient, remoteBrokerClient, type BrokerClient } from "./broker";
 
 export class ClaudeCliError extends Error {}
@@ -23,6 +24,8 @@ export class ClaudeCliError extends Error {}
 export class ClaudeCliLimitError extends ClaudeCliError {}
 /** Mất đăng nhập / token hết hạn (xử lý như hết lượt: đổi tài khoản). */
 export class ClaudeCliAuthError extends ClaudeCliLimitError {}
+/** Tổ chức tắt quyền dùng gói Claude cho Claude Code — tài khoản không dùng được nữa (kho loại hẳn, đổi tài khoản khác). */
+export class ClaudeCliDisabledError extends ClaudeCliAuthError {}
 
 export interface CliResult {
   sessionId: string;
@@ -123,6 +126,9 @@ export function parseTurnOutput(stdout: string, stderr: string, code: number, se
   const errorText = `${text}\n${stderr}`.trim();
   if (!json || json.is_error === true || code !== 0) {
     const msg = (errorText || stdout).replace(/\s+/g, " ").slice(0, 500);
+    if (SUBSCRIPTION_DISABLED_TEXT.test(errorText)) {
+      throw new ClaudeCliDisabledError(`Claude (${label(account)}) bị tổ chức tắt quyền dùng Claude Code (disabled Claude subscription access) — cần tài khoản khác: ${msg}`);
+    }
     if (LIMIT_TEXT.test(errorText)) throw new ClaudeCliLimitError(`Claude (${label(account)}) hết lượt: ${msg}`);
     if (AUTH_TEXT.test(errorText)) throw new ClaudeCliAuthError(`Claude (${label(account)}) mất đăng nhập — tạo token mới bằng \`claude setup-token\`: ${msg}`);
     throw new ClaudeCliError(`claude -p lỗi (mã ${code}): ${msg || "không có thông báo"}`);
@@ -290,7 +296,8 @@ export async function withClaudeCliAccount<T>(jobId: string, run: (account: CliA
     } catch (err) {
       if (!(err instanceof ClaudeCliLimitError)) throw err;
       lastErr = err;
-      localExhaustedUntil.set(tokens[i], Date.now() + LOCAL_COOLDOWN_MS);
+      // Tổ chức tắt quyền → bỏ hẳn token này tới khi khởi động lại.
+      localExhaustedUntil.set(tokens[i], err instanceof ClaudeCliDisabledError ? Number.POSITIVE_INFINITY : Date.now() + LOCAL_COOLDOWN_MS);
       console.warn(`[claude-cli] ${jobId}: ${err.message} — thử tài khoản kế.`);
     }
   }

@@ -13,6 +13,7 @@
     "fetch-server": "tsx scripts/fetch-server.ts",
     "film-status": "tsx scripts/film-status.ts",
     "worker-status": "tsx scripts/worker-status.ts",
+    "link-status": "tsx scripts/link-status.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test 'src/**/*.test.ts'"
   },

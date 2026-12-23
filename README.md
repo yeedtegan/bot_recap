@@ -102,6 +102,12 @@ curl http://<ip tailscale>:8795/health   # {"ok":true}
 Rồi ở bot điều phối đặt `FETCH_SERVER_URL` + `FETCH_SERVER_TOKEN` (hoặc `FETCH_SERVERS_FILE`) và khởi động lại bot. Worker không cần
 cấu hình thêm, nhưng phải với tới máy tải (cùng Tailscale) và chạy code mới.
 
+YouTube báo `Sign in to confirm you're not a bot` ở máy tải → cho máy tải đọc cookie thẳng từ trình duyệt (luôn là cookie mới nhất,
+không lo file cookie chết): đăng nhập tài khoản YouTube **phụ** trên Chrome của máy tải, thử trước
+`yt-dlp --cookies-from-browser chrome --skip-download --print title "<link>"` (macOS hỏi Keychain → "Always Allow"), rồi đặt
+`FETCH_SERVER_COOKIES_BROWSER=chrome` (profile khác: `chrome:Profile 1`; hoặc `firefox`, `safari`) trong `.env` và khởi động lại
+fetch-server. Có biến này thì bỏ qua `FETCH_SERVER_COOKIES` (file cookies).
+
 ## Tài khoản Claude
 
 Bot điều phối recap **tự chia tài khoản Claude** cho các recap-worker, không dùng kho của bot cũ:
@@ -109,6 +115,10 @@ Bot điều phối recap **tự chia tài khoản Claude** cho các recap-worker
 - Worker tự mượn qua API của bot (`/dist/claude/*`, cùng `DIST_COORDINATOR_URL` + `DIST_TOKEN`), không cần cấu hình gì thêm. Mỗi lượt recap mượn 1 tài khoản, ưu tiên tài khoản đang rảnh và còn nhiều lượt nhất. Tài khoản hết lượt thì mọi worker cùng bỏ qua tới giờ đặt lại.
 - Chính bot (nút recap) cũng mượn từ kho này. Nút 📋 hiện từng tài khoản: đã dùng bao nhiêu %, đang cho máy nào mượn.
 
+Tài khoản bị tổ chức tắt quyền (`Your organization has disabled Claude subscription access for Claude Code`): kho **loại hẳn**
+tài khoản đó (ghi `storage/claude-disabled.json`, khởi động lại vẫn loại), lượt đang chạy đổi sang tài khoản khác, nhóm Telegram
+nhận tin xin tài khoản mới — thêm token mới (`claude setup-token`) vào `CLAUDE_CLI_OAUTH_TOKENS`, bỏ token cũ. Dùng lại token cũ (admin
+đã bật lại): xoá dòng id của nó trong `storage/claude-disabled.json` rồi khởi động lại bot.
 Kho chưa có token hoặc worker không với tới bot thì máy đó dùng `CLAUDE_CLI_OAUTH_TOKENS` của chính nó, không có nữa thì dùng tài khoản `claude` đăng nhập sẵn.
 
 ## Cài đặt
@@ -150,6 +160,7 @@ npm test                        # node:test (tsx --test 'src/**/*.test.ts')
 npm run youtube-upload -- --dry-run   # danh sách phim + link recap, kế hoạch upload YouTube
 npm run -s worker-status -- --watch   # máy bot điều phối: worker đang làm phim nào, bước nào, bao lâu; hàng đợi; cảnh báo treo
 npm run -s film-status -- 3,9         # máy bot điều phối: phim ở dòng 3, 9 trên sheet — từng phần xong chưa, link recap (12-20: khoảng dòng; --json)
+npm run -s link-status -- <link> …     # máy bot điều phối: tiến độ theo link video gốc — như nút 🔎 + worker nào, bước nào, bao lâu (--watch, --json, --file links.txt)
 ```
 
 Phải khởi động lại bot / worker để nhận code hoặc skill mới.

@@ -16,6 +16,9 @@
  * - Chọn tài khoản: ít lượt đang mượn nhất (các worker tự tách ra tài khoản khác nhau), rồi còn nhiều lượt nhất.
  * - Hạn mức dò MỘT lần cho mọi worker (header anthropic-ratelimit-unified-* của 1 lượt haiku 1 token); worker nào báo hết lượt /
  *   mất đăng nhập thì mọi worker cùng bỏ qua tài khoản đó tới giờ đặt lại.
+ * - Tài khoản bị tổ chức TẮT quyền dùng Claude Code ("Your organization has disabled Claude subscription access for Claude Code")
+ *   → LOẠI hẳn khỏi kho (không thử lại), ghi vào `disabledFile` (khởi động lại vẫn loại), báo nhóm Telegram xin tài khoản khác.
+ *   Dùng lại token đó: xoá dòng của nó trong file rồi khởi động lại bot.
  */
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -33,7 +36,12 @@ export interface TokenUsage {
   auth: boolean;
   /** Giờ đặt lại muộn nhất của các giới hạn đang chặn (ms), null = không rõ. */
   resetAt: number | null;
+  /** Tổ chức đã tắt quyền dùng gói Claude cho Claude Code (đọc từ nội dung lỗi). */
+  disabled?: boolean;
 }
+
+/** Lỗi "tổ chức đã tắt quyền dùng gói Claude (subscription) cho Claude Code" — tài khoản không dùng được nữa, cần tài khoản khác. */
+export const SUBSCRIPTION_DISABLED_TEXT = /disabled Claude subscription access|subscription access (?:for Claude Code )?(?:has been |is )?disabled|tổ chức tắt quyền/i;
 
 const LIMIT_KEYS = ["5h", "7d", "7d_opus", "7d_sonnet"] as const;
 
@@ -56,7 +64,7 @@ export async function probeClaudeToken(token: string): Promise<TokenUsage> {
       }),
       signal: AbortSignal.timeout(30_000),
     });
-    await res.text().catch(() => "");
+    const body = await res.text().catch(() => "");
     const h = res.headers;
     let utilization: number | null = null;
     let blocked = h.get("anthropic-ratelimit-unified-status") === "rejected" || res.status === 429;
@@ -76,7 +84,8 @@ export async function probeClaudeToken(token: string): Promise<TokenUsage> {
       if (Number.isFinite(reset) && reset > 0) resetAt = reset;
     }
     const auth = res.status === 401 || res.status === 403;
-    return { status: res.status, utilization, blocked: blocked || auth, auth, resetAt };
+    const disabled = !res.ok && SUBSCRIPTION_DISABLED_TEXT.test(body);
+    return { status: res.status, utilization, blocked: blocked || auth || disabled, auth, resetAt, ...(disabled ? { disabled } : {}) };
   } catch {
     return { status: 0, utilization: null, blocked: false, auth: false, resetAt: null };
   }
@@ -111,7 +120,16 @@ export interface BrokerOptions {
   recheckMs?: number;
   /** Lease không renew quá thời gian này → thu hồi (mặc định 3 phút). */
   leaseTtlMs?: number;
+  /** File ghi tài khoản bị loại (tổ chức tắt quyền Claude Code) — khởi động lại vẫn loại. Không đặt = chỉ trong bộ nhớ. */
+  disabledFile?: string;
+  /** Báo nhóm (Telegram) khi loại 1 tài khoản — xin tài khoản khác. */
+  notify?: (text: string) => unknown;
   log?: (msg: string) => void;
+}
+
+interface DisabledEntry {
+  reason: string;
+  at: string;
 }
 
 interface Account {
@@ -122,6 +140,8 @@ interface Account {
   usageAt?: number;
   exhaustedUntil?: number;
   reason?: string;
+  /** Bị loại vĩnh viễn (tổ chức tắt quyền Claude Code) — lý do. */
+  disabled?: string;
 }
 
 interface Lease {
@@ -166,15 +186,62 @@ export class ClaudeTokenBroker {
     this.recheck = opts.recheckMs ?? 30 * 60_000;
     this.leaseTtlMs = opts.leaseTtlMs ?? 3 * 60_000;
     this.log = opts.log ?? ((m) => console.log(m));
+    this.disabledIds = this.loadDisabled();
     this.sync();
+  }
+
+  /** id tài khoản → lý do bị loại (đọc từ disabledFile). */
+  private readonly disabledIds: Record<string, DisabledEntry>;
+
+  private loadDisabled(): Record<string, DisabledEntry> {
+    if (!this.opts.disabledFile) return {};
+    try {
+      const v = JSON.parse(fs.readFileSync(this.opts.disabledFile, "utf-8")) as Record<string, DisabledEntry>;
+      return v && typeof v === "object" ? v : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveDisabled(): void {
+    const file = this.opts.disabledFile;
+    if (!file) return;
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(this.disabledIds, null, 2));
+    } catch (err) {
+      this.log(`[claude-broker] không ghi được ${file}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  /** Loại tài khoản khỏi kho (tổ chức tắt quyền Claude Code) + báo nhóm xin tài khoản khác. */
+  private disable(a: Account, reason: string): void {
+    if (a.disabled) return;
+    const label = this.label(a);
+    a.disabled = reason.slice(0, 300);
+    this.disabledIds[a.id] = { reason: a.disabled, at: new Date(this.now()).toISOString() };
+    this.saveDisabled();
+    const left = this.active().length;
+    this.log(`[claude-broker] LOẠI ${label} (${a.id}) — tổ chức đã tắt quyền dùng Claude Code: ${a.disabled}. Còn ${left} tài khoản.`);
+    try {
+      void Promise.resolve(
+        this.opts.notify?.(
+          `⚠️ Tài khoản Claude ${label} (id ${a.id}) bị tổ chức TẮT quyền dùng Claude Code (Your organization has disabled Claude subscription access) — đã loại khỏi kho, còn ${left} tài khoản dùng được.\n` +
+            "👉 Cần tài khoản Claude khác: trên máy có tài khoản mới chạy `claude setup-token`, thêm token vào CLAUDE_CLI_OAUTH_TOKENS trong .env máy bot điều phối (không cần khởi động lại), và xoá token cũ khỏi danh sách.",
+        ),
+      ).catch(() => {});
+    } catch {
+      /* báo lỗi không chặn kho */
+    }
   }
 
   private label(a: Account): string {
     return `tài khoản ${this.accounts.indexOf(a) + 1}/${this.accounts.length}`;
   }
 
+  /** Tài khoản đang khai trong .env và KHÔNG bị loại. */
   private active(): Account[] {
-    return this.accounts.filter((a) => !a.removed);
+    return this.accounts.filter((a) => !a.removed && !a.disabled);
   }
 
   /** Token mới THÊM vào cuối, token bỏ khỏi .env đánh dấu removed, khai lại thì dùng lại (giữ trạng thái hết lượt). */
@@ -184,8 +251,14 @@ export class ClaudeTokenBroker {
     for (const t of next) {
       if (this.accounts.some((a) => a.token === t)) continue;
       const a: Account = { id: accountIdOf(t), token: t, removed: false };
+      const off = this.disabledIds[a.id];
+      if (off) a.disabled = off.reason;
       this.accounts.push(a);
-      this.log(`[claude-broker] thêm ${this.label(a)} (${a.id}).`);
+      this.log(
+        off
+          ? `[claude-broker] ${this.label(a)} (${a.id}) đã bị loại từ ${off.at} (tổ chức tắt quyền Claude Code) — bỏ qua; dùng lại: xoá dòng "${a.id}" trong ${this.opts.disabledFile}, khởi động lại bot.`
+          : `[claude-broker] thêm ${this.label(a)} (${a.id}).`,
+      );
     }
     for (const a of this.accounts) {
       if (!want.has(a.token) && !a.removed) {
@@ -211,7 +284,7 @@ export class ClaudeTokenBroker {
   }
 
   private usable(a: Account): boolean {
-    return !a.removed && (a.exhaustedUntil === undefined || this.now() >= a.exhaustedUntil);
+    return !a.removed && !a.disabled && (a.exhaustedUntil === undefined || this.now() >= a.exhaustedUntil);
   }
 
   private remaining(a: Account): number {
@@ -228,6 +301,7 @@ export class ClaudeTokenBroker {
   private apply(a: Account, u: TokenUsage): void {
     a.usage = u;
     a.usageAt = this.now();
+    if (u.disabled) return this.disable(a, `dò hạn mức HTTP ${u.status}`);
     if (u.blocked) this.mark(a, u.auth ? this.now() + this.recheck : (u.resetAt ?? this.now() + this.recheck), u.auth ? `mất đăng nhập (HTTP ${u.status})` : "hết lượt");
   }
 
@@ -249,10 +323,14 @@ export class ClaudeTokenBroker {
       const soonest = Math.min(...all.map((a) => a.exhaustedUntil ?? Infinity));
       const when = Number.isFinite(soonest) ? ` — sớm nhất dùng lại lúc ${new Date(soonest).toISOString()}` : "";
       const detail = all.map((a) => `${this.label(a)}: ${a.reason ?? "?"}`).join("; ");
+      const off = this.accounts.filter((a) => !a.removed && a.disabled).length;
+      const offText = off ? ` (${off} tài khoản bị loại vì tổ chức tắt quyền Claude Code — cần thêm tài khoản khác vào CLAUDE_CLI_OAUTH_TOKENS)` : "";
       throw new BrokerExhaustedError(
         all.length
-          ? `Tất cả tài khoản Claude (${all.length} tài khoản, kho bot điều phối recap) đều đã hết hạn mức${when} — chi tiết: ${detail}.`
-          : "Kho tài khoản Claude chưa có token nào (CLAUDE_CLI_OAUTH_TOKENS trong .env của máy bot điều phối).",
+          ? `Tất cả tài khoản Claude (${all.length} tài khoản, kho bot điều phối recap) đều đã hết hạn mức${when}${offText} — chi tiết: ${detail}.`
+          : off
+            ? `Mọi tài khoản Claude trong kho (${off}) đều bị loại vì tổ chức tắt quyền Claude Code — cần thêm tài khoản khác vào CLAUDE_CLI_OAUTH_TOKENS (.env máy bot điều phối).`
+            : "Kho tài khoản Claude chưa có token nào (CLAUDE_CLI_OAUTH_TOKENS trong .env của máy bot điều phối).",
       );
     }
     const best = [...candidates].sort((x, y) => this.holders(x) - this.holders(y) || this.remaining(y) - this.remaining(x))[0];
@@ -266,10 +344,11 @@ export class ClaudeTokenBroker {
     return { leaseId: lease.id, accountId: best.id, label: this.label(best), token: best.token, ttlMs: this.leaseTtlMs, accounts: this.active().length };
   }
 
-  /** Số tài khoản đang khai (đọc lại .env). 0 = kho chưa cấu hình. */
+  /** Số tài khoản đang khai (đọc lại .env, KỂ CẢ tài khoản bị loại — để worker nhận lỗi "cần tài khoản khác" thay vì lặng lẽ dùng
+   *  tài khoản trên máy nó). 0 = kho chưa cấu hình. */
   accountCount(): number {
     this.sync();
-    return this.active().length;
+    return this.accounts.filter((a) => !a.removed).length;
   }
 
   renew(leaseId: string): boolean {
@@ -288,7 +367,8 @@ export class ClaudeTokenBroker {
     const l = this.leases.get(leaseId);
     if (!l) return false;
     const a = l.account;
-    if (auth) this.mark(a, this.now() + this.recheck, `mất đăng nhập (báo từ ${l.botId}): ${reason.slice(0, 200)}`);
+    if (SUBSCRIPTION_DISABLED_TEXT.test(reason)) this.disable(a, `báo từ ${l.botId}: ${reason.slice(0, 200)}`);
+    else if (auth) this.mark(a, this.now() + this.recheck, `mất đăng nhập (báo từ ${l.botId}): ${reason.slice(0, 200)}`);
     else {
       const u = await this.probe(a.token);
       a.usage = u;
@@ -307,6 +387,7 @@ export class ClaudeTokenBroker {
         label: this.label(a),
         id: a.id,
         removed: a.removed,
+        disabled: a.disabled ?? null,
         usedPct: a.usage?.utilization === null || a.usage?.utilization === undefined ? null : Math.round(a.usage.utilization * 100),
         exhaustedUntil: a.exhaustedUntil && this.now() < a.exhaustedUntil ? new Date(a.exhaustedUntil).toISOString() : null,
         reason: a.exhaustedUntil && this.now() < a.exhaustedUntil ? (a.reason ?? null) : null,

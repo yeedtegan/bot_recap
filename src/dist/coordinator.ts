@@ -11,7 +11,7 @@ import { config } from "../config";
 import { setLocalClaudeBroker } from "../claude/broker";
 import { ClaudeTokenBroker, liveClaudeTokens } from "../claude/brokerServer";
 import { startCoordinatorServer } from "./api";
-import { RecapSheetDispatcher, recapSheetOptionsFromEnv } from "./recapCoordinator";
+import { RecapSheetDispatcher, notifyGroup, recapSheetOptionsFromEnv } from "./recapCoordinator";
 import { TaskStore } from "./taskStore";
 import type { WorkerRegistry } from "./workers";
 
@@ -53,6 +53,9 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   const claudeBroker = new ClaudeTokenBroker({
     tokens: () => liveClaudeTokens(),
     leaseTtlMs: Number(process.env.CLAUDE_BROKER_LEASE_TTL_MS ?? 180_000) || 180_000,
+    // Tài khoản bị tổ chức tắt quyền Claude Code → loại hẳn (ghi file, khởi động lại vẫn loại) + báo nhóm xin tài khoản khác.
+    disabledFile: path.resolve("./storage/claude-disabled.json"),
+    notify: (text) => notifyGroup(text).catch((err) => console.warn(`[claude-broker] gửi Telegram lỗi: ${err instanceof Error ? err.message : err}`)),
   });
   setLocalClaudeBroker(claudeBroker);
   const readToken = (process.env.RECAP_API_TOKEN ?? "").trim();

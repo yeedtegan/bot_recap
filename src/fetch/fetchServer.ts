@@ -15,7 +15,9 @@
  *   → cắt cảnh / OCR / dựng chậm); 1080p chỉ có VP9 / AV1 thì vẫn lấy 1080p.
  * - File giữ `keepMs` kể từ lần worker hỏi / tải gần nhất rồi xoá; việc lỗi quên sau 1 giờ. Khởi động lại: nạp lại các file đã tải
  *   (<id>.mp4 + <id>.json), xoá file tải dở.
- * - Cookie (tuỳ chọn): yt-dlp dùng bản làm việc <dir>/cookies.work.txt (yt-dlp ghi đè file --cookies), file gốc mới hơn → chép lại.
+ * - Cookie (tuỳ chọn): `cookiesBrowser` (vd "chrome", "chrome:Profile 1") → yt-dlp --cookies-from-browser: mỗi lượt tải đọc cookie
+ *   MỚI NHẤT của trình duyệt đang đăng nhập (không lo file cookie chết vì YouTube xoay phiên) — ưu tiên hơn `cookiesFile`.
+ *   `cookiesFile`: yt-dlp dùng bản làm việc <dir>/cookies.work.txt (yt-dlp ghi đè file --cookies), file gốc mới hơn → chép lại.
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -23,6 +25,26 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createFileHandler } from "../files/fileServer";
+
+/** Tham số cookie cho yt-dlp: trình duyệt (--cookies-from-browser) > file (chép sang <dir>/cookies.work.txt) > không có. */
+export function ytdlpCookieArgs(o: { cookiesBrowser?: string; cookiesFile?: string }, dir: string): string[] {
+  const browser = o.cookiesBrowser?.trim();
+  if (browser) return ["--cookies-from-browser", browser];
+  if (!o.cookiesFile) return [];
+  try {
+    const src = fs.statSync(o.cookiesFile);
+    if (!src.size) return [];
+    const work = path.join(dir, "cookies.work.txt");
+    const w = fs.existsSync(work) ? fs.statSync(work) : null;
+    if (!w || !w.size || src.mtimeMs > w.mtimeMs) {
+      fs.copyFileSync(o.cookiesFile, work);
+      fs.chmodSync(work, 0o600);
+    }
+    return ["--cookies", work];
+  } catch {
+    return [];
+  }
+}
 
 export type FetchStatus = "queued" | "downloading" | "done" | "failed";
 
@@ -58,6 +80,8 @@ export interface FetchServiceOptions {
   timeoutMs?: number;
   /** File cookies Netscape (tuỳ chọn). */
   cookiesFile?: string;
+  /** Đọc cookie thẳng từ trình duyệt (yt-dlp --cookies-from-browser, vd "chrome", "chrome:Profile 1", "firefox") — ưu tiên hơn cookiesFile. */
+  cookiesBrowser?: string;
   /** Tham số yt-dlp thêm (vd --js-runtimes node). */
   extraArgs?: string[];
   log?: (msg: string) => void;
@@ -167,22 +191,7 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
     }
   }
 
-  const cookieArgs = (): string[] => {
-    if (!o.cookiesFile) return [];
-    try {
-      const src = fs.statSync(o.cookiesFile);
-      if (!src.size) return [];
-      const work = path.join(dir, "cookies.work.txt");
-      const w = fs.existsSync(work) ? fs.statSync(work) : null;
-      if (!w || !w.size || src.mtimeMs > w.mtimeMs) {
-        fs.copyFileSync(o.cookiesFile, work);
-        fs.chmodSync(work, 0o600);
-      }
-      return ["--cookies", work];
-    } catch {
-      return [];
-    }
-  };
+  const cookieArgs = (): string[] => ytdlpCookieArgs(o, dir);
 
   const settle = () => {
     if (!queue.length && !running.size) {

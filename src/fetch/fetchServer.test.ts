@@ -5,7 +5,7 @@ import http from "node:http";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
-import { createFetchService, jobIdFor, youtubeId } from "./fetchServer";
+import { createFetchService, jobIdFor, youtubeId, ytdlpCookieArgs } from "./fetchServer";
 import { MultiSourceFetcher, fetchErrorUnavailable, linkMatchesSites, sourceFetcherFromEnv } from "./fetchClient";
 
 /** Test server tải: yt-dlp giả (script node) — ghi file theo -o, in INFO + đường dẫn; link "gone" → lỗi video bị xoá. */
@@ -195,4 +195,15 @@ test("nhiều máy tải: chọn máy theo nguồn link + ít việc nhất, má
     a.close();
     b.close();
   }
+});
+
+test("ytdlpCookieArgs: trình duyệt ưu tiên hơn file; file → bản làm việc; không có → []", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fetch-cookie-"));
+  const file = path.join(dir, "cookies.txt");
+  await fs.writeFile(file, "# Netscape HTTP Cookie File\n");
+  assert.deepEqual(ytdlpCookieArgs({ cookiesBrowser: " chrome:Profile 1 ", cookiesFile: file }, dir), ["--cookies-from-browser", "chrome:Profile 1"]);
+  assert.deepEqual(ytdlpCookieArgs({ cookiesFile: file }, dir), ["--cookies", path.join(dir, "cookies.work.txt")]);
+  assert.equal(await fs.readFile(path.join(dir, "cookies.work.txt"), "utf-8"), "# Netscape HTTP Cookie File\n");
+  assert.deepEqual(ytdlpCookieArgs({}, dir), []);
+  assert.deepEqual(ytdlpCookieArgs({ cookiesBrowser: "  ", cookiesFile: path.join(dir, "khong-co.txt") }, dir), []);
 });

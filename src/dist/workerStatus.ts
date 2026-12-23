@@ -19,7 +19,7 @@ export interface StatusInput {
   quietMs?: number;
 }
 
-const PHASE: Record<string, string> = {
+export const PHASE: Record<string, string> = {
   starting: "bắt đầu",
   downloading_source: "kéo video gốc",
   recapping: "recap (Claude)",

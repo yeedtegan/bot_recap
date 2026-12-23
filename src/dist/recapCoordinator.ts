@@ -147,6 +147,30 @@ export interface RecapLookup {
   updatedAt?: string;
 }
 
+/** Tra link trong sổ (items) — dùng chung cho bot (lookup) và script đọc file sổ. `taskStatus`: trạng thái việc trong hàng đợi. */
+export function ledgerLookup(items: Record<string, RecapItem>, link: string, taskStatus: (taskId: string) => string | undefined): RecapLookup {
+  const key = linkKey(link);
+  const it = items[key];
+  if (!it) return { found: false, link, key };
+  return {
+    found: true,
+    link: it.link,
+    key,
+    status: it.status,
+    ...(it.status === "queued" ? { task: taskStatus(it.taskId) ?? "missing" } : {}),
+    ...(it.url && it.status === "done" ? { recapUrl: it.url } : {}),
+    title: it.title,
+    ...(it.episode ? { episode: it.episode } : {}),
+    partIndex: it.partIndex,
+    partCount: it.partCount,
+    row: it.row,
+    ...(it.videoTitle ? { videoTitle: it.videoTitle } : {}),
+    ...(it.error ? { error: it.error } : {}),
+    ...(it.fetch ? { fetch: it.fetch.status } : {}),
+    updatedAt: new Date(it.updatedAt).toISOString(),
+  };
+}
+
 export function recapTaskId(key: string): string {
   return `recap_${createHash("sha1").update(key).digest("hex").slice(0, 16)}`;
 }
@@ -155,6 +179,10 @@ let notifier: ((text: string) => Promise<unknown>) | null = null;
 /** index.ts gắn hàm gửi tin vào nhóm (tránh import bot vào module điều phối). */
 export function setRecapSheetNotifier(fn: ((text: string) => Promise<unknown>) | null): void {
   notifier = fn;
+}
+/** Gửi tin vào nhóm qua hàm index.ts đã gắn (chưa gắn → bỏ qua) — vd kho tài khoản Claude báo loại tài khoản. */
+export function notifyGroup(text: string): Promise<unknown> {
+  return notifier ? notifier(text.slice(0, 4000)) : Promise.resolve();
 }
 
 export class RecapSheetDispatcher {
@@ -199,26 +227,7 @@ export class RecapSheetDispatcher {
 
   /** Tra link video gốc (mọi dạng link của cùng video — linkKey) → trạng thái + link video recap trong sổ. */
   lookup(link: string): RecapLookup {
-    const key = linkKey(link);
-    const it = this.state.items[key];
-    if (!it) return { found: false, link, key };
-    return {
-      found: true,
-      link: it.link,
-      key,
-      status: it.status,
-      ...(it.status === "queued" ? { task: this.store.get(it.taskId)?.status ?? "missing" } : {}),
-      ...(it.url && it.status === "done" ? { recapUrl: it.url } : {}),
-      title: it.title,
-      ...(it.episode ? { episode: it.episode } : {}),
-      partIndex: it.partIndex,
-      partCount: it.partCount,
-      row: it.row,
-      ...(it.videoTitle ? { videoTitle: it.videoTitle } : {}),
-      ...(it.error ? { error: it.error } : {}),
-      ...(it.fetch ? { fetch: it.fetch.status } : {}),
-      updatedAt: new Date(it.updatedAt).toISOString(),
-    };
+    return ledgerLookup(this.state.items, link, (id) => this.store.get(id)?.status);
   }
 
   /**

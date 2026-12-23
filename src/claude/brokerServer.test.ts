@@ -118,3 +118,38 @@ test("HTTP /dist/claude/*: worker mượn / renew / báo hết lượt / trả q
     await server.close();
   }
 });
+
+test("tổ chức tắt quyền Claude Code → loại hẳn tài khoản, ghi file (khởi động lại vẫn loại), báo nhóm xin tài khoản khác", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "broker-disabled-"));
+  const disabledFile = path.join(dir, "claude-disabled.json");
+  const sent: string[] = [];
+  const usage: Record<string, TokenUsage> = { t1: u(0.1), t2: u(0.5) };
+  const mk = () =>
+    new ClaudeTokenBroker({ tokens: () => ["t1", "t2"], probe: async (t) => usage[t], usageTtlMs: 60_000, disabledFile, notify: (t) => sent.push(t), log: () => {} });
+  const broker = mk();
+  const a = await broker.lease("w1", "main", "j");
+  assert.equal(a.token, "t1");
+  const msg = "Claude (tài khoản 1/2 (kho)) bị tổ chức tắt quyền dùng Claude Code (disabled Claude subscription access) — cần tài khoản khác: Your organization has disabled Claude subscription access for Claude Code";
+  await broker.exhausted(a.leaseId, msg, true);
+  broker.release(a.leaseId);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /tài khoản 1\/2 .*TẮT quyền.*còn 1 tài khoản/s);
+  assert.match(sent[0], /claude setup-token/);
+  // Loại hẳn: không cấp lại dù đã qua giờ dò lại; số lần thử theo tài khoản còn dùng được.
+  const b = await broker.lease("w2", "main", "j");
+  assert.equal(b.token, "t2");
+  assert.equal(b.accounts, 1);
+  assert.equal(broker.status().accounts[0].disabled !== null, true);
+  // Khởi động lại: đọc file → vẫn loại, không báo lại.
+  const again = mk();
+  assert.equal((await again.lease("w3", "main", "j")).token, "t2");
+  assert.equal((await again.lease("w4", "main", "j")).token, "t2");
+  assert.equal(sent.length, 1);
+  // Hết sạch → lỗi nói rõ cần tài khoản khác (vẫn coi là kho có token — worker không lặng lẽ dùng tài khoản trên máy nó).
+  usage.t2 = { ...u(null), status: 403, blocked: true, disabled: true };
+  const fresh = new ClaudeTokenBroker({ tokens: () => ["t1", "t2"], probe: async (t) => usage[t], disabledFile, notify: (t) => sent.push(t), log: () => {} });
+  await assert.rejects(fresh.lease("w5", "main", "j"), /bị loại vì tổ chức tắt quyền Claude Code — cần thêm tài khoản khác/);
+  assert.equal(fresh.accountCount(), 2);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(disabledFile, "utf-8"))).length, 2);
+});

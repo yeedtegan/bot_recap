@@ -78,7 +78,9 @@ export async function statusText(dist: CoordinatorState | null): Promise<string>
   const local = getLocalClaudeBroker();
   const broker = brokerConfig();
   if (local) {
-    const accs = local.status().accounts.filter((a) => !a.removed);
+    const all = local.status().accounts.filter((a) => !a.removed);
+    const accs = all.filter((a) => !a.disabled);
+    const off = all.filter((a) => a.disabled);
     const free = accs.filter((a) => !a.exhaustedUntil).length;
     const busy = accs.reduce((n, a) => n + a.leases.length, 0);
     lines.push(
@@ -92,10 +94,11 @@ export async function statusText(dist: CoordinatorState | null): Promise<string>
       const state = a.exhaustedUntil ? ` ⛔ tới ${a.exhaustedUntil.slice(11, 16)} UTC` : "";
       lines.push(`  • ${a.label}${used}${state}${a.leases.length ? ` — ${a.leases.map((l) => l.bot).join(", ")}` : ""}`);
     }
+    if (off.length) lines.push(`  ⛔ Bị loại (tổ chức tắt quyền Claude Code) — cần tài khoản khác: ${off.map((a) => `${a.label} (${a.id})`).join(", ")}`);
   } else if (broker) {
     try {
-      const st = (await brokerStatus(broker)) as { accounts?: { removed?: boolean; exhaustedUntil?: string | null; leases?: unknown[] }[] };
-      const accs = (st.accounts ?? []).filter((a) => !a.removed);
+      const st = (await brokerStatus(broker)) as { accounts?: { removed?: boolean; disabled?: string | null; exhaustedUntil?: string | null; leases?: unknown[] }[] };
+      const accs = (st.accounts ?? []).filter((a) => !a.removed && !a.disabled);
       const free = accs.filter((a) => !a.exhaustedUntil).length;
       const busy = accs.reduce((n, a) => n + (a.leases?.length ?? 0), 0);
       lines.push("", `🔑 Kho tài khoản Claude (${broker.url}): ${accs.length} tài khoản, ${free} còn lượt, ${busy} lượt đang mượn`);

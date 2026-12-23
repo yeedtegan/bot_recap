@@ -5,7 +5,7 @@ import http from "node:http";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
-import { ClaudeCliAuthError, ClaudeCliError, ClaudeCliLimitError, parseTurnOutput, runClaude, withClaudeCliAccount, type CliAccount } from "./cli";
+import { ClaudeCliAuthError, ClaudeCliDisabledError, ClaudeCliError, ClaudeCliLimitError, parseTurnOutput, runClaude, withClaudeCliAccount, type CliAccount } from "./cli";
 import { config } from "../config";
 
 /** Test claude/cli.ts: bin `claude` giả (shell script), kho tài khoản giả (HTTP thật), mọi file trong thư mục tạm của os. */
@@ -15,6 +15,11 @@ test("parseTurnOutput: kết quả, hết lượt, mất đăng nhập, lỗi kh
   assert.deepEqual(ok, { sessionId: "s1", text: "xong", costUsd: 1.5, durationMs: 120000 });
   assert.throws(() => parseTurnOutput('{"is_error":true,"result":"You\'ve hit your 5-hour limit · resets 11pm"}', "", 1, "s"), ClaudeCliLimitError);
   assert.throws(() => parseTurnOutput("", "Invalid API key · Please run /login", 1, "s"), ClaudeCliAuthError);
+  // Tổ chức tắt quyền Claude Code → lỗi riêng (vẫn là lỗi đổi tài khoản), lời báo giữ nguyên văn để kho nhận ra.
+  assert.throws(
+    () => parseTurnOutput('{"is_error":true,"result":"Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access"}', "", 1, "s"),
+    (e: unknown) => e instanceof ClaudeCliDisabledError && e instanceof ClaudeCliLimitError && /disabled Claude subscription access/.test((e as Error).message),
+  );
   assert.throws(
     () => parseTurnOutput("", "boom", 2, "s"),
     (e: unknown) => e instanceof ClaudeCliError && !(e instanceof ClaudeCliLimitError),
