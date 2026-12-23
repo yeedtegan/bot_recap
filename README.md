@@ -114,7 +114,7 @@ Lên VPS từ máy này: `bash deploy/deploy.sh root@<ip> [--yt-cookies f] [--fb
 
 **Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap); tài khoản Claude tự mượn từ bot. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.worker.config.js` (env của worker nằm trong file này). Bot điều phối: `pm2 start pm2.bot.config.js` (đọc `.env`).
 
-Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.config/yt-cookies.txt` trên máy đó). Đặt `RECAP_WORKER_BOT_TOKEN` (mỗi máy 1 bot riêng tạo bằng @BotFather) và `ADMINS` thì worker chạy thêm một bot Telegram có nút **🍪 Cookies `<workerId>`** để admin gửi file cookies cho máy đó. Cookies hết phiên thì worker giữ việc, báo admin qua bot này rồi đợi; nhận file mới thì chạy lại recap. Worker bị dừng khi đang đợi thì trả việc về hàng đợi cho máy khác.
+Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.config/yt-cookies.txt` trên máy đó). Worker không chạy bot Telegram nhận cookies: link YouTube do máy tải của bot điều phối tải sẵn (xem "Máy tải video gốc"). Khi worker phải tự tải mà cookies hết phiên thì worker giữ việc và đợi; bot điều phối có máy tải sẽ rút việc đó sang máy tải, không có thì chép file cookies mới vào thư mục cookies của luồng (`~/.config/recap-cookies/<workerId>/`, in lúc khởi động) là recap chạy tiếp. Worker bị dừng khi đang đợi thì trả việc về hàng đợi cho máy khác.
 
 ## Cấu trúc
 

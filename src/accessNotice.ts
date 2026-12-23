@@ -1,6 +1,6 @@
 /**
- * Báo lý do khi bot bị nhắn từ chỗ không có quyền (thay vì im lặng) — dùng chung cho bot recap (src/bot.ts) và bot cookies của
- * worker (src/cookies/workerCookieBot.ts). Kèm id Telegram để người dùng biết cần thêm gì vào cấu hình.
+ * Báo lý do khi bot recap (src/bot.ts) bị nhắn từ chỗ không có quyền (thay vì im lặng). Kèm id Telegram để người dùng biết cần
+ * thêm gì vào cấu hình.
  * - Chat riêng: luôn trả lời (tối đa 1 lần / chat / phút — không bị spam khi gõ nhiều).
  * - Nhóm chưa cấu hình: chỉ trả lời khi có lệnh (/start, /test…) — không chen vào mọi tin của nhóm lạ.
  */
@@ -52,21 +52,4 @@ export function recapBotDenyReason(info: DeniedInfo): string {
     `⛔ Nhóm này chưa được cấu hình cho bot recap (id nhóm: ${info.chatId}).`,
     `Đặt GROUP_CHAT_ID=${info.chatId} (hoặc GROUP_CHAT_ID_TEST) trong .env của bot recap rồi pm2 restart bot_recap.`,
   ].join("\n");
-}
-
-/** Lý do cho bot cookies của worker: chat riêng chỉ admin; nhóm chỉ RECAP_WORKER_BOT_CHAT_ID. */
-export function workerBotDenyReason(workerId: string, adminsCount: number) {
-  return (info: DeniedInfo): string => {
-    if (info.chatType === "private") {
-      return [
-        `⛔ Bạn chưa có quyền dùng bot cookies của máy ${workerId}.`,
-        `Id Telegram của bạn: ${info.userId ?? "?"}.`,
-        `${adminsCount ? "Thêm id này vào ADMINS" : "ADMINS của worker đang trống — đặt ADMINS"} (.env hoặc pm2.worker.config.js trên máy ${workerId}) rồi pm2 restart recap-worker --update-env.`,
-      ].join("\n");
-    }
-    return [
-      `⛔ Nhóm này chưa được cấu hình cho bot cookies của máy ${workerId} (id nhóm: ${info.chatId}).`,
-      `Đặt RECAP_WORKER_BOT_CHAT_ID=${info.chatId} cho worker rồi pm2 restart recap-worker --update-env — hoặc nhắn riêng với bot (cần có trong ADMINS).`,
-    ].join("\n");
-  };
 }

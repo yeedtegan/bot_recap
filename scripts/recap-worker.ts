@@ -5,7 +5,6 @@ import { execFileSync } from "node:child_process";
 import { ProxyAgent } from "undici";
 import { RecapWorker } from "../src/dist/recapWorker";
 import { isPrivateHost } from "../src/claude/broker";
-import { startWorkerCookieBot, type WorkerCookieBot } from "../src/cookies/workerCookieBot";
 import { useWorkerCookieFiles } from "../src/cookies/siteCookies";
 import { ensureUserBinOnPath } from "../src/config";
 
@@ -27,13 +26,10 @@ import { ensureUserBinOnPath } from "../src/config";
  *   RECAP_WORKER_LANES     số phim recap cùng lúc (mặc định 1; mỗi luồng 1 lượt Claude + tải/dựng video riêng)
  *   RECAP_VI_SKILL_DIR     thư mục skill recap-phim (mặc định skills/recap-phim trong repo)
  *   (tài khoản Claude: luôn mượn từ kho của bot điều phối recap — CLAUDE_BROKER_URL / CLAUDE_BROKER_TOKEN bị bỏ qua)
- *   RECAP_WORKER_BOT_TOKEN  bot Telegram RIÊNG của máy này để admin gửi file cookies FB/YouTube (tuỳ chọn; src/cookies/workerCookieBot.ts)
- *                           cookies hết phiên → recap giữ việc, báo admin qua bot này, có file mới thì chạy tiếp
- *   RECAP_WORKER_BOT_CHAT_ID nhóm nhận lệnh + báo hạn cookies (tuỳ chọn; trống = chat riêng với admin)
- *   ADMINS                  id Telegram admin được gửi cookies (phân tách bằng dấu phẩy)
  *   RECAP_WORKER_COOKIES_DIR thư mục gốc cookies riêng từng worker (mặc định ~/.config/recap-cookies) → <gốc>/<id worker>/
  *                           fb-cookies.txt, yt-cookies.txt. MỖI worker 1 bộ riêng — cả từng luồng (<id>, <id>-2, …) lẫn nhiều tiến trình
- *                           trên 1 máy; bot cookies có 1 nút / worker. FB_/YT_COOKIES_FILE trong .env bị bỏ qua.
+ *                           trên 1 máy. FB_/YT_COOKIES_FILE trong .env bị bỏ qua. Cookies hết phiên → recap giữ việc, đợi file
+ *                           mới chép tay vào đây (bot điều phối có máy tải thì rút việc đó qua máy tải).
  * Ctrl+C lần 1: làm nốt phim đang recap rồi thoát; lần 2: thoát ngay (bot điều phối tự thu hồi lease, giao lại việc).
  */
 
@@ -61,7 +57,7 @@ async function main(): Promise<void> {
     version = undefined;
   }
   // Cookies FB / YouTube riêng của TỪNG worker (luồng). Chỉ worker đầu nhận lại file dùng chung cũ ~/.config khi nâng cấp —
-  // worker khác cần cookies tài khoản khác, gửi qua nút của nó trên bot cookies.
+  // worker khác cần cookies tài khoản khác, chép tay vào thư mục của nó.
   const laneIds = Array.from({ length: lanes }, (_, i) => (i === 0 ? workerId : `${workerId}-${i + 1}`));
   const laneCookies = laneIds.map((id, i) => ({ id, ...useWorkerCookieFiles(id, { copyShared: i === 0 }) }));
   for (const c of laneCookies) {
@@ -73,26 +69,13 @@ async function main(): Promise<void> {
   }
   const proxyUrl = process.env.DIST_WORKER_PROXY?.trim();
   const workDir = path.resolve(process.env.RECAP_WORKER_DIR ?? "./storage/recap-worker");
-  // Bot cookies riêng của máy này (tuỳ chọn): báo admin khi recap đợi cookies, nhận file mới → worker chạy tiếp ngay.
-  const botToken = process.env.RECAP_WORKER_BOT_TOKEN?.trim();
-  const admins = (process.env.ADMINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  let workers: RecapWorker[] = [];
-  let cookieBot: WorkerCookieBot | null = null;
-  if (botToken) {
-    if (!admins.length) console.warn(`[recap-worker ${workerId}] có RECAP_WORKER_BOT_TOKEN nhưng thiếu ADMINS — không ai gửi được cookies.`);
-    cookieBot = startWorkerCookieBot({
-      token: botToken,
-      workerId,
-      workers: laneCookies.map((c) => ({ id: c.id, files: c.files, alertsFile: c.alertsFile })),
-      admins,
-      chatId: Number(process.env.RECAP_WORKER_BOT_CHAT_ID ?? 0) || 0,
-      onCookiesSaved: (id) => workers[laneIds.indexOf(id)]?.poke(),
-    });
-  } else {
-    console.warn(`[recap-worker ${workerId}] chưa đặt RECAP_WORKER_BOT_TOKEN — cookies hết phiên chỉ ghi log; chép file cookies mới vào thư mục cookies của worker thì recap tự chạy tiếp.`);
+  // Không chạy bot Telegram nhận cookies nữa: video YouTube do máy tải (bot điều phối — FETCH_SERVER_*) tải sẵn; việc đứng đợi
+  // cookies được bot điều phối rút lại đưa qua máy tải. Worker phải tự tải mà cookies hết phiên → đợi file mới chép tay vào
+  // thư mục cookies của luồng (in lúc khởi động) thì tự chạy tiếp.
+  if (process.env.RECAP_WORKER_BOT_TOKEN?.trim()) {
+    console.warn(`[recap-worker ${workerId}] bỏ qua RECAP_WORKER_BOT_TOKEN — worker không còn chạy bot nhận cookies (video tải qua máy tải của bot điều phối).`);
   }
-  const stopCookieBot = () => cookieBot?.stop();
-  workers = Array.from(
+  const workers = Array.from(
     { length: lanes },
     (_, i) =>
       new RecapWorker({
@@ -103,14 +86,11 @@ async function main(): Promise<void> {
         workDir,
         dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined,
         version,
-        onCookiesNeeded: (e) => cookieBot?.notifyCookiesNeeded(e),
       }),
   );
   let signals = 0;
   const onSignal = () => {
     signals++;
-    // Dừng bot cookies ngay (polling Telegram giữ tiến trình sống) — worker vẫn làm nốt phim đang recap.
-    stopCookieBot();
     if (signals === 1) {
       console.log(`[recap-worker ${workerId}] nhận tín hiệu dừng — làm nốt phim đang recap rồi thoát (Ctrl+C lần nữa để thoát ngay).`);
       for (const w of workers) w.stop("drain");
@@ -123,7 +103,6 @@ async function main(): Promise<void> {
   process.on("SIGTERM", onSignal);
   console.log(`[recap-worker ${workerId}] kết nối ${url.origin} (code ${version ?? "?"}) — ${lanes} luồng recap, thư mục ${workDir}`);
   await Promise.all(workers.map((w) => w.start()));
-  stopCookieBot();
   console.log(`[recap-worker ${workerId}] đã dừng.`);
 }
 

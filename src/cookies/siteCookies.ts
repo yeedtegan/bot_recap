@@ -86,7 +86,7 @@ export function cookieFilesEnv(files: CookieFiles): Record<string, string> {
  * của worker ghi vào đó, lượt Claude của worker nhận FB_COOKIES_FILE / YT_COOKIES_FILE trỏ tới đó (cookieFilesEnv) — FB_/YT_COOKIES_FILE
  * trong .env bị bỏ qua (dùng chung sẽ lẫn tài khoản giữa các worker).
  * `copyShared`: thư mục riêng chưa có file mà có file dùng chung cũ ~/.config/<file> → chép sang (quyền 600) để không mất cookies
- * đang chạy khi nâng cấp — chỉ bật cho 1 worker / máy (các worker khác cần cookies tài khoản KHÁC, gửi qua bot cookies).
+ * đang chạy khi nâng cấp — chỉ bật cho 1 worker / máy (các worker khác cần cookies tài khoản KHÁC, chép tay vào thư mục của nó).
  */
 export function useWorkerCookieFiles(workerId: string, opts: { copyShared?: boolean; env?: NodeJS.ProcessEnv } = {}): WorkerCookieFiles {
   const dir = path.join(workerCookiesBaseDir(opts.env ?? process.env), workerId.replace(/[^A-Za-z0-9_.-]/g, "-"));

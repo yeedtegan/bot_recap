@@ -12,8 +12,9 @@
  *   nhận việc limitPauseMs (mặc định 30 phút).
  * - Thiếu claude CLI / skill / yt-dlp / ffmpeg → không nhận việc (ghi trạng thái provider trong heartbeat).
  * - Luôn chạy thử trước (skill tải bằng cookie trước, cookie thất bại mới thử không cookie — video công khai vẫn tải được), kể cả khi
- *   file cookies đã hết hạn. Cookies Facebook / YouTube CỦA MÁY NÀY hết phiên (yt-dlp vẫn báo cần đăng nhập) → KHÔNG báo lỗi: giữ việc (heartbeat giữ lease), báo admin 1 lần (onCookiesNeeded — bot cookies của worker),
- *   đợi tới khi file cookies được thay (gửi qua bot cookies / chép tay) rồi chạy lại recap từ đầu (lượt Claude mới).
+ *   file cookies đã hết hạn. Cookies Facebook / YouTube CỦA MÁY NÀY hết phiên (yt-dlp vẫn báo cần đăng nhập) → KHÔNG báo lỗi: giữ việc (heartbeat giữ lease), báo 1 lần qua onCookiesNeeded (nếu có),
+ *   đợi tới khi file cookies được thay (chép tay) rồi chạy lại recap từ đầu (lượt Claude mới). Bot điều phối có máy tải thì rút
+ *   việc đang đợi cookies sang máy tải (heartbeat báo phase waiting_cookies).
  *   Worker bị dừng trong lúc đợi → trả việc về hàng đợi (không tính lần thử) cho máy khác làm.
  * - Video gốc đã bị xoá / riêng tư / kênh bị khoá (videoUnavailableReason) → báo "unavailable" ngay: không đợi cookies,
  *   bot điều phối đánh failed luôn (không giao máy khác thử lại) và báo lỗi vào nhóm.
@@ -68,7 +69,7 @@ export interface RecapWorkerOptions {
    * mới thì kiểm đúng file này. Bỏ trống = file mặc định của máy (~/.config).
    */
   cookieFiles?: CookieFiles;
-  /** Cần cookies mới (báo admin — bot cookies của worker). Lỗi bên trong chỉ ghi log. */
+  /** Cần cookies mới (tuỳ chọn — báo cho ai đó; recap-worker hiện không đặt). Lỗi bên trong chỉ ghi log. */
   onCookiesNeeded?: (e: CookiesNeededEvent) => void | Promise<void>;
   /** Chu kỳ kiểm file cookies đã được thay chưa khi đang đợi (mặc định 10s). */
   cookiePollMs?: number;

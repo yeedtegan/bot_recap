@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Context } from "telegraf";
-import { accessGuard, recapBotDenyReason, workerBotDenyReason } from "./accessNotice";
+import { accessGuard, recapBotDenyReason } from "./accessNotice";
 
 /** Context giả tối thiểu: chat, from, message.text, reply ghi lại. */
 function fakeCtx(chat: { id: number; type: string }, userId: number, text: string, replies: string[]): Context {
@@ -12,7 +12,7 @@ test("accessGuard: chỗ có quyền → chạy tiếp; chat riêng không quy�
   let t = 0;
   const replies: string[] = [];
   let passed = 0;
-  const guard = accessGuard((ctx) => ctx.chat?.id === -100, workerBotDenyReason("VPS2-recap", 0), () => t);
+  const guard = accessGuard((ctx) => ctx.chat?.id === -100, recapBotDenyReason, () => t);
   const next = async () => {
     passed++;
   };
@@ -22,9 +22,8 @@ test("accessGuard: chỗ có quyền → chạy tiếp; chat riêng không quy�
 
   await guard(fakeCtx({ id: 42, type: "private" }, 42, "/start", replies), next);
   assert.equal(passed, 1, "không có quyền → không chạy handler");
-  assert.match(replies[0], /chưa có quyền dùng bot cookies của máy VPS2-recap/);
+  assert.match(replies[0], /không nhận chat riêng/);
   assert.match(replies[0], /Id Telegram của bạn: 42/);
-  assert.match(replies[0], /ADMINS của worker đang trống/);
 
   // Lệnh luôn được trả lời; tin thường trong 1 phút thì im.
   await guard(fakeCtx({ id: 42, type: "private" }, 42, "/test", replies), next);

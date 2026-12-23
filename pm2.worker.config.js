@@ -29,13 +29,7 @@ const WORKER_ENV = {
   RECAP_WORKER_LANES: process.env.RECAP_WORKER_LANES || "1",
   // HTTP proxy cho API điều phối (tuỳ chọn)
   DIST_WORKER_PROXY: process.env.DIST_WORKER_PROXY || "",
-  // Bot Telegram RIÊNG của máy này (tạo qua @BotFather, mỗi worker 1 bot) — admin gửi file cookies FB/YouTube cho máy này.
-  // Trống = không chạy bot cookies (cookies chép tay vào ~/.config/ hoặc qua deploy.sh --yt-cookies/--fb-cookies).
-  RECAP_WORKER_BOT_TOKEN: process.env.RECAP_WORKER_BOT_TOKEN || "",
-  // Nhóm nhận lệnh + báo hạn cookies (tuỳ chọn, vd -100123...). Trống = chỉ chat riêng với admin.
-  RECAP_WORKER_BOT_CHAT_ID: process.env.RECAP_WORKER_BOT_CHAT_ID || "",
-  // Id Telegram admin được gửi cookies (phân tách bằng dấu phẩy)
-  ADMINS: process.env.ADMINS || "",
+  // (Không còn bot Telegram nhận cookies — video tải qua máy tải của bot điều phối.)
   // Tối đa 3 giờ / 1 phim
   RECAP_TIMEOUT_MS: process.env.RECAP_TIMEOUT_MS || "10800000",
   // Tuỳ chọn: đường dẫn claude CLI (mặc định tự dò), model, effort
