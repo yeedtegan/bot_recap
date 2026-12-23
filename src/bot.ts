@@ -3,6 +3,7 @@
  *   🎬 Recap phim (vi) / (en) → gửi link (dòng 1) + yêu cầu thêm (dòng 2+) → hàng đợi recap trên máy bot (recap/recapQueue.ts).
  *   🍪 Cookies FB/YouTube      → admin gửi FILE cookies cho yt-dlp (cookies/siteCookies.ts); recap đang chờ cookies chạy tiếp.
  *   📋 Trạng thái recap        → hàng đợi nút recap, danh sách theo Google Sheet, recap-worker, kho tài khoản Claude.
+ *   🔎 Tìm link recap          → gửi link video gốc (1 hoặc nhiều) → link video recap / trạng thái (sổ recap theo Google Sheet).
  */
 import { Markup, Telegraf, type Context } from "telegraf";
 import { isAdmin, isAllowedGroup } from "./config";
@@ -10,16 +11,18 @@ import { COOKIE_SITES, SITE_LABEL, cookieStatus, describeExpiry, saveUploadedCoo
 import { enqueueRecap, recapQueueSnapshot, recapWaitingCookies, resumeRecapAfterCookies, type RecapLang } from "./recap/recapQueue";
 import { brokerConfig, brokerStatus, getLocalClaudeBroker } from "./claude/broker";
 import type { CoordinatorState } from "./dist/coordinator";
+import { lookupReply } from "./recap/lookupReply";
 
 export const RECAP_VI_BUTTON = "🎬 Recap phim (vi)";
 export const RECAP_EN_BUTTON = "🎬 Recap phim (en)";
 export const COOKIES_BUTTON = "🍪 Cookies FB/YouTube";
 export const STATUS_BUTTON = "📋 Trạng thái recap";
-const BUTTONS = [RECAP_VI_BUTTON, RECAP_EN_BUTTON, COOKIES_BUTTON, STATUS_BUTTON];
+export const LOOKUP_BUTTON = "🔎 Tìm link recap";
+const BUTTONS = [RECAP_VI_BUTTON, RECAP_EN_BUTTON, COOKIES_BUTTON, STATUS_BUTTON, LOOKUP_BUTTON];
 
-export const mainMenu = Markup.keyboard([[RECAP_VI_BUTTON, RECAP_EN_BUTTON], [COOKIES_BUTTON, STATUS_BUTTON]]).resize();
+export const mainMenu = Markup.keyboard([[RECAP_VI_BUTTON, RECAP_EN_BUTTON], [COOKIES_BUTTON, STATUS_BUTTON], [LOOKUP_BUTTON]]).resize();
 
-type Mode = { kind: "recap"; lang: RecapLang } | { kind: "cookies" };
+type Mode = { kind: "recap"; lang: RecapLang } | { kind: "cookies" } | { kind: "lookup" };
 const waiting = new Map<number, Mode>();
 
 async function handleCookiesUpload(ctx: Context, userId: number, fileId: string, fileSize: number | undefined, messageId: number): Promise<void> {
@@ -150,6 +153,19 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
     await ctx.reply(await statusText(getDist()), mainMenu);
   });
 
+  bot.hears(LOOKUP_BUTTON, async (ctx) => {
+    if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!getDist()?.recap) {
+      await ctx.reply("Bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL / DIST_TOKEN) — không có sổ để tra.", mainMenu);
+      return;
+    }
+    waiting.set(ctx.from.id, { kind: "lookup" });
+    await ctx.reply(
+      `${ctx.from.first_name ?? "Bạn"}, gửi LINK video gốc (YouTube, Facebook…) — 1 hoặc nhiều link trong 1 tin — bot trả link video recap (hoặc trạng thái nếu chưa xong). Gửi tiếp link khác thoải mái; bấm nút khác để thoát.`,
+      mainMenu,
+    );
+  });
+
   bot.on("document", async (ctx) => {
     if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
     if (waiting.get(ctx.from.id)?.kind !== "cookies") return;
@@ -167,6 +183,14 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
       // Không nhận cookies dán dạng text (lộ trong lịch sử nhóm) — xoá tin, nhắc gửi file.
       await ctx.deleteMessage(ctx.message.message_id).catch(() => {});
       await ctx.reply(`"${COOKIES_BUTTON}": gửi FILE cookies (📎), không dán text. Bấm nút khác để thoát.`);
+      return;
+    }
+    if (mode.kind === "lookup") {
+      const recap = getDist()?.recap;
+      await ctx.reply(recap ? await lookupReply(text, (l) => recap.lookup(l), () => recap.readSheet()) : "Bot chưa bật recap theo Google Sheet — không có sổ để tra.", {
+        ...replyOpts,
+        link_preview_options: { is_disabled: true },
+      });
       return;
     }
     try {

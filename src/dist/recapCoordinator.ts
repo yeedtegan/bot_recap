@@ -316,7 +316,8 @@ export class RecapSheetDispatcher {
     }
   }
 
-  private readSheet(): Promise<SheetPart[]> {
+  /** Đọc sheet (không đổi sổ) — để nút "🔎 Tìm link recap" biết link có trên sheet / ở dòng nào. */
+  readSheet(): Promise<SheetPart[]> {
     return (this.opts.readSheet ?? (() => fetchRecapSheet(this.opts.sheetUrl, this.opts.tab ?? "film recap")))();
   }
 

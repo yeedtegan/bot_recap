@@ -9,6 +9,9 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
   - en: skill `recap-reel-en`, giọng Christopher.
 - **🍪 Cookies FB/YouTube**: admin gửi file cookies cho yt-dlp. Recap đang chờ cookies sẽ chạy tiếp. Bot báo khi cookies sắp hết hạn.
 - **📋 Trạng thái recap**: hàng đợi, danh sách theo Google Sheet, recap-worker, kho tài khoản Claude.
+- **🔎 Tìm link recap**: gửi link video gốc (1 hoặc nhiều link trong 1 tin, tối đa 30) → bot trả link video recap theo sổ Google
+  Sheet, hoặc trạng thái nếu chưa xong (máy tải đang tải / chờ worker / đang recap / lỗi / chưa có trong danh sách). Mọi dạng
+  link của cùng video đều ra cùng kết quả. Gửi tiếp link khác thoải mái; bấm nút khác để thoát.
 - **Recap theo Google Sheet** (`RECAP_SHEET_URL`):
   - Bot đọc trang "film recap" mỗi lần tối đa 10 link mới. Worker nhận hết việc thì đọc tiếp; hết link mới thì 10 phút đọc lại một lần.
   - Bot giao việc cho **recap-worker** (máy phụ). Xong thì gửi vào nhóm: `🎬 Phim <tên> phần <k>: <link>` (phim chỉ có 1 link thì không ghi phần).
