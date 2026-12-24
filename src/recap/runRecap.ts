@@ -35,8 +35,14 @@ export function recapSkillDir(lang: RecapLang): string {
   return path.join(os.homedir(), ".claude/skills", info.skill);
 }
 
-/** 1 lần recap (tải + lời thoại + kịch bản + TTS + dựng) thường 15–60 phút; mặc định cho tối đa 3 giờ. */
-export const RECAP_TIMEOUT_MS = Math.max(10 * 60_000, Number(process.env.RECAP_TIMEOUT_MS ?? 3 * 3600_000) || 3 * 3600_000);
+/**
+ * Giới hạn thời gian 1 lượt recap (tải + lời thoại + kịch bản + TTS + dựng). Mặc định 0 = KHÔNG giới hạn (phim dài 1–2 giờ có thể
+ * chạy quá 3 giờ — cắt giữa chừng thì mất trắng). Đặt RECAP_TIMEOUT_MS > 0 để giới hạn (tối thiểu 10 phút).
+ */
+export const RECAP_TIMEOUT_MS = (() => {
+  const v = Number(process.env.RECAP_TIMEOUT_MS ?? 0);
+  return Number.isFinite(v) && v > 0 ? Math.max(10 * 60_000, v) : 0;
+})();
 /** Skill cần chạy lệnh tuỳ ý (yt-dlp, ffmpeg, node build.cjs, curl TTS, python). */
 const RECAP_TOOLS: CliTools = { tools: "Bash,Read,Write,Edit,Glob,Grep", allowed: "Bash,Read,Write,Edit,Glob,Grep" };
 
