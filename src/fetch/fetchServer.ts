@@ -3,8 +3,11 @@
  * yt-dlp rồi phát file cho worker kéo về (bot điều phối gọi qua src/fetch/fetchClient.ts, giao việc kèm link file khi tải xong).
  *
  * API (mọi đường trừ /health cần `Authorization: Bearer <FETCH_SERVER_TOKEN>`):
- *   GET  /health                → {ok}
+ *   GET  /health                → {ok, serveOnly}
  *   POST /fetch {url}           → việc tải (tạo mới / việc sẵn có cùng video). Việc lỗi gửi lại → tải lại.
+ *                                 Chế độ chỉ phát file (serveOnly): video đã tải xong → trả việc đó (kèm link file), còn lại → 503
+ *                                 {error: "serve_only"} (bot điều phối thử máy tải kế / để worker tự tải).
+ *   GET  /fetch                 → hàng chờ: {concurrency, serveOnly, jobs: [việc + position (đang chờ) / downloaded (byte đã tải, đang tải)]}
  *   GET  /fetch/<id>            → {id, url, status: queued|downloading|done|failed, info, title, uploader, duration, size, error, file}
  *   GET  /files/<id>.mp4        → file (hỗ trợ Range — worker tải tiếp khi đứt mạng)
  *   DELETE /fetch/<id>          → xoá video (bot điều phối gọi khi đã nhận video recap); đang tải → huỷ lượt tải
@@ -15,26 +18,31 @@
  *   → cắt cảnh / OCR / dựng chậm); 1080p chỉ có VP9 / AV1 thì vẫn lấy 1080p.
  * - File giữ `keepMs` kể từ lần worker hỏi / tải gần nhất rồi xoá; việc lỗi quên sau 1 giờ. Khởi động lại: nạp lại các file đã tải
  *   (<id>.mp4 + <id>.json), xoá file tải dở.
- * - Cookie (tuỳ chọn): `cookiesBrowser` (vd "chrome", "chrome:Profile 1") → yt-dlp --cookies-from-browser: mỗi lượt tải đọc cookie
+ * - Nhiều nguồn cookie (CookiePool): `cookiesBrowser` / `cookiesFile` nhận DANH SÁCH (phân tách "," ";" hoặc xuống dòng; cookiesFile có
+ *   thể là THƯ MỤC → mọi *.txt trong đó, đọc lại mỗi lượt tải — thả file mới vào là dùng). Dùng 1 nguồn tới khi lỗi (YouTube chặn
+ *   "not a bot", không đọc được cookie, 429) → đánh dấu lỗi `cookiesCooldownMs` (mặc định 60 phút) và tải lại NGAY bằng nguồn kế;
+ *   file lỗi được thay (mtime mới hơn) → dùng lại ngay. Mọi nguồn đều lỗi → việc lỗi (bot điều phối nhờ tải lại sau).
+ * - Cookie (1 nguồn — như cũ): `cookiesBrowser` (vd "chrome", "chrome:Profile 1") → yt-dlp --cookies-from-browser: mỗi lượt tải đọc cookie
  *   MỚI NHẤT của trình duyệt đang đăng nhập (không lo file cookie chết vì YouTube xoay phiên) — ưu tiên hơn `cookiesFile`.
  *   `cookiesFile`: yt-dlp dùng bản làm việc <dir>/cookies.work.txt (yt-dlp ghi đè file --cookies), file gốc mới hơn → chép lại.
  */
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createFileHandler } from "../files/fileServer";
 
 /** Tham số cookie cho yt-dlp: trình duyệt (--cookies-from-browser) > file (chép sang <dir>/cookies.work.txt) > không có. */
-export function ytdlpCookieArgs(o: { cookiesBrowser?: string; cookiesFile?: string }, dir: string): string[] {
+export function ytdlpCookieArgs(o: { cookiesBrowser?: string; cookiesFile?: string }, dir: string, workName = "cookies.work.txt"): string[] {
   const browser = o.cookiesBrowser?.trim();
   if (browser) return ["--cookies-from-browser", browser];
   if (!o.cookiesFile) return [];
   try {
     const src = fs.statSync(o.cookiesFile);
     if (!src.size) return [];
-    const work = path.join(dir, "cookies.work.txt");
+    const work = path.join(dir, workName);
     const w = fs.existsSync(work) ? fs.statSync(work) : null;
     if (!w || !w.size || src.mtimeMs > w.mtimeMs) {
       fs.copyFileSync(o.cookiesFile, work);
@@ -43,6 +51,155 @@ export function ytdlpCookieArgs(o: { cookiesBrowser?: string; cookiesFile?: stri
     return ["--cookies", work];
   } catch {
     return [];
+  }
+}
+
+/** 1 nguồn cookie cho yt-dlp: trình duyệt (--cookies-from-browser) hoặc file Netscape (--cookies). */
+export type CookieSource = { kind: "browser"; browser: string } | { kind: "file"; file: string };
+
+/** Trạng thái 1 nguồn cookie (GET /fetch → cookies). */
+export interface CookieSourceView {
+  source: string;
+  current: boolean;
+  ok: boolean;
+  badUntil?: number;
+  error?: string;
+  fails: number;
+}
+
+const splitList = (v?: string) => (v ?? "").split(/[;,\r\n]+/).map((s) => s.trim()).filter(Boolean);
+
+/** Thư mục profile Firefox thường gặp theo hệ điều hành (có → máy này đã cài / dùng Firefox). */
+export function firefoxProfileDirs(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
+  if (platform === "win32") return [path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), "Mozilla", "Firefox", "Profiles")];
+  if (platform === "darwin") return [path.join(home, "Library", "Application Support", "Firefox", "Profiles")];
+  return [path.join(home, ".mozilla", "firefox"), path.join(home, "snap", "firefox", "common", ".mozilla", "firefox")];
+}
+
+/**
+ * Trình duyệt lấy cookie (FETCH_SERVER_COOKIES_BROWSER) khi chạy máy tải:
+ * - có đặt → dùng đúng giá trị đó ("none" / "off" → không đọc trình duyệt);
+ * - không đặt VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox" nếu máy có profile Firefox (Chrome / Edge trên Windows mã hoá
+ *   cookie kiểu App-Bound, yt-dlp không đọc được — Firefox thì đọc được kể cả khi đang mở); không có Firefox → không dùng cookie.
+ */
+export function resolveCookiesBrowser(browser: string | undefined, files: string | undefined, firefoxInstalled: () => boolean): string | undefined {
+  const b = browser?.trim();
+  if (b) return /^(none|off|false|0)$/i.test(b) ? undefined : b;
+  if (files?.trim()) return undefined;
+  return firefoxInstalled() ? "firefox" : undefined;
+}
+
+/** Danh sách nguồn cookie: trình duyệt trước, rồi file (thư mục → mọi *.txt, theo tên). */
+export function parseCookieSources(browsers?: string, files?: string): CookieSource[] {
+  const out: CookieSource[] = splitList(browsers).map((browser) => ({ kind: "browser" as const, browser }));
+  for (const p of splitList(files)) {
+    let isDir = false;
+    try {
+      isDir = fs.statSync(p).isDirectory();
+    } catch {
+      /* chưa có file → vẫn giữ trong danh sách (bỏ qua khi chọn) */
+    }
+    if (!isDir) {
+      out.push({ kind: "file", file: path.resolve(p) });
+      continue;
+    }
+    for (const f of fs.readdirSync(p).filter((x) => /\.txt$/i.test(x) && !x.startsWith("cookies.work")).sort()) out.push({ kind: "file", file: path.resolve(p, f) });
+  }
+  return out;
+}
+
+/** Lỗi do cookie / YouTube chặn phiên này → đổi sang nguồn cookie khác có thể được. */
+export function cookieErrorText(stderr: string): boolean {
+  return /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not (find|copy) .*cookie|failed to decrypt|cookies are no longer valid|HTTP Error 429/i.test(stderr);
+}
+
+const cookieKey = (s: CookieSource) => (s.kind === "browser" ? `browser:${s.browser}` : `file:${s.file}`);
+const cookieLabel = (s: CookieSource) => (s.kind === "browser" ? `trình duyệt ${s.browser}` : `file ${path.basename(s.file)}`);
+
+/**
+ * Xoay vòng nhiều nguồn cookie: dùng nguồn hiện tại tới khi lỗi, lỗi → nghỉ `cooldownMs`, chuyển nguồn kế. Danh sách đọc lại mỗi
+ * lần chọn (thư mục có file mới → dùng được ngay). File lỗi mà được thay (mtime mới hơn lúc đánh dấu) → dùng lại ngay.
+ */
+export class CookiePool {
+  private readonly state = new Map<string, { badUntil: number; markedAt: number; error: string; fails: number }>();
+  private current = "";
+
+  constructor(
+    private readonly spec: { browsers?: string; files?: string },
+    private readonly dir: string,
+    private readonly cooldownMs = 60 * 60_000,
+    private readonly log: (m: string) => void = () => {},
+  ) {}
+
+  sources(): CookieSource[] {
+    return parseCookieSources(this.spec.browsers, this.spec.files);
+  }
+
+  /** Có cấu hình cookie không. */
+  enabled(): boolean {
+    return splitList(this.spec.browsers).length + splitList(this.spec.files).length > 0;
+  }
+
+  private usable(s: CookieSource, now: number): boolean {
+    let mtime = 0;
+    if (s.kind === "file") {
+      try {
+        const st = fs.statSync(s.file);
+        if (!st.size) return false;
+        mtime = st.mtimeMs;
+      } catch {
+        return false;
+      }
+    }
+    const st = this.state.get(cookieKey(s));
+    if (!st) return true;
+    if (s.kind === "file" && mtime > st.markedAt) {
+      this.state.delete(cookieKey(s));
+      this.log(`🍪 ${cookieLabel(s)} đã được thay → dùng lại`);
+      return true;
+    }
+    return now >= st.badUntil;
+  }
+
+  /** Nguồn dùng cho lượt tải (bỏ các nguồn đã thử trong việc này): ưu tiên nguồn hiện tại, rồi lần lượt các nguồn sau. null = hết nguồn dùng được. */
+  pick(tried: Set<string> = new Set(), now = Date.now()): CookieSource | null {
+    const list = this.sources();
+    const at = Math.max(0, list.findIndex((s) => cookieKey(s) === this.current));
+    for (let i = 0; i < list.length; i++) {
+      const s = list[(at + i) % list.length];
+      if (tried.has(cookieKey(s)) || !this.usable(s, now)) continue;
+      if (this.current && cookieKey(s) !== this.current) this.log(`🍪 chuyển sang ${cookieLabel(s)}`);
+      this.current = cookieKey(s);
+      return s;
+    }
+    return null;
+  }
+
+  /** Tham số yt-dlp cho nguồn này (file → bản làm việc riêng mỗi file, yt-dlp ghi đè file --cookies). */
+  args(s: CookieSource): string[] {
+    if (s.kind === "browser") return ["--cookies-from-browser", s.browser];
+    const name = `cookies.work.${createHash("sha1").update(s.file).digest("hex").slice(0, 10)}.txt`;
+    return ytdlpCookieArgs({ cookiesFile: s.file }, this.dir, name);
+  }
+
+  markBad(s: CookieSource, error: string, now = Date.now()): void {
+    const k = cookieKey(s);
+    const fails = (this.state.get(k)?.fails ?? 0) + 1;
+    this.state.set(k, { badUntil: now + this.cooldownMs, markedAt: now, error: error.slice(0, 300), fails });
+    this.log(`🍪❌ ${cookieLabel(s)} lỗi (lần ${fails}) — nghỉ ${Math.round(this.cooldownMs / 60_000)} phút: ${error.split("\n")[0].slice(0, 160)}`);
+  }
+
+  /** Lỗi gần nhất của các nguồn (để báo khi mọi nguồn đều lỗi). */
+  lastError(): string {
+    return [...this.state.values()].sort((a, b) => b.markedAt - a.markedAt)[0]?.error ?? "";
+  }
+
+  view(now = Date.now()): CookieSourceView[] {
+    return this.sources().map((s) => {
+      const st = this.state.get(cookieKey(s));
+      const ok = this.usable(s, now);
+      return { source: cookieLabel(s), current: cookieKey(s) === this.current, ok, fails: st?.fails ?? 0, ...(st && !ok ? { badUntil: st.badUntil, error: st.error } : {}) };
+    });
   }
 }
 
@@ -80,16 +237,35 @@ export interface FetchServiceOptions {
   timeoutMs?: number;
   /** File cookies Netscape (tuỳ chọn). */
   cookiesFile?: string;
-  /** Đọc cookie thẳng từ trình duyệt (yt-dlp --cookies-from-browser, vd "chrome", "chrome:Profile 1", "firefox") — ưu tiên hơn cookiesFile. */
+  /** Đọc cookie thẳng từ trình duyệt (yt-dlp --cookies-from-browser, vd "chrome", "chrome:Profile 1", "firefox") — ưu tiên hơn cookiesFile.
+   *  Nhiều trình duyệt / profile: phân tách bằng "," ";" — lỗi thì chuyển nguồn kế (CookiePool). cookiesFile cũng vậy (file / thư mục). */
   cookiesBrowser?: string;
+  /** Nguồn cookie lỗi → nghỉ bao lâu mới thử lại (mặc định 60 phút). */
+  cookiesCooldownMs?: number;
   /** Tham số yt-dlp thêm (vd --js-runtimes node). */
   extraArgs?: string[];
+  /** Chỉ phát file đã tải (link /files/…), không nhận tải video mới (FETCH_SERVER_SERVE_ONLY=true). */
+  serveOnly?: boolean;
   log?: (msg: string) => void;
+}
+
+/** Một việc trong GET /fetch: thêm vị trí trong hàng (đang chờ) / số byte đã tải (đang tải). */
+export type FetchJobListItem = FetchJob & { position?: number; downloaded?: number };
+
+export interface FetchQueueView {
+  concurrency: number;
+  serveOnly: boolean;
+  now: number;
+  /** Các nguồn cookie (CookiePool) — không cấu hình cookie thì rỗng. */
+  cookies?: CookieSourceView[];
+  jobs: FetchJobListItem[];
 }
 
 export interface FetchService {
   handler: http.RequestListener;
   enqueue(url: string): FetchJob;
+  /** Toàn bộ việc: đang tải, đang chờ (theo thứ tự hàng), đã tải, lỗi. */
+  list(): FetchQueueView;
   get(id: string): FetchJob | undefined;
   /** Xoá 1 việc + file (đang tải → huỷ). false: không có việc này. */
   remove(id: string): boolean;
@@ -191,7 +367,7 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
     }
   }
 
-  const cookieArgs = (): string[] => ytdlpCookieArgs(o, dir);
+  const cookies = new CookiePool({ browsers: o.cookiesBrowser, files: o.cookiesFile }, dir, o.cookiesCooldownMs, log);
 
   const settle = () => {
     if (!queue.length && !running.size) {
@@ -223,9 +399,23 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
     pump();
   };
 
-  const start = (job: FetchJob) => {
+  /** tried: nguồn cookie đã thử (lỗi) trong việc này — lỗi cookie thì start lại với nguồn kế. */
+  const start = (job: FetchJob, tried: Set<string> = new Set()) => {
     job.status = "downloading";
-    job.startedAt = Date.now();
+    job.startedAt ??= Date.now();
+    let cookie: CookieSource | null = null;
+    if (cookies.enabled()) {
+      cookie = cookies.pick(tried);
+      if (!cookie) {
+        running.delete(job.id);
+        const n = cookies.sources().length;
+        finish(job, {
+          status: "failed",
+          error: `ERROR: cả ${n} nguồn cookies đều lỗi / đang nghỉ (Sign in to confirm you're not a bot?) — thêm hoặc thay file cookies. Lỗi gần nhất: ${cookies.lastError() || "?"}`,
+        });
+        return;
+      }
+    }
     const args = [
       "--no-playlist",
       "--sleep-requests", "1",
@@ -236,11 +426,11 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
       "--print", "video:INFO\t%(title).120s\t%(uploader)s\t%(duration_string)s",
       "--print", "after_move:filepath",
       "--no-simulate",
-      ...cookieArgs(),
+      ...(cookie ? cookies.args(cookie) : []),
       ...(o.extraArgs ?? []),
       job.url,
     ];
-    log(`⬇️ ${job.id} bắt đầu tải: ${job.url}`);
+    log(`⬇️ ${job.id} ${tried.size ? "tải lại" : "bắt đầu tải"}${cookie ? ` (${cookieLabel(cookie)})` : ""}: ${job.url}`);
     let child: ChildProcess;
     try {
       child = spawn(o.ytdlp ?? "yt-dlp", args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -279,6 +469,14 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
         } catch (err) {
           finish(job, { status: "failed", error: `không lưu được file: ${err instanceof Error ? err.message : err}` });
         }
+        return;
+      }
+      // Lỗi do cookie (YouTube chặn phiên / không đọc được cookie) → đánh dấu nguồn này lỗi, tải lại ngay bằng nguồn kế.
+      if (!spawnErr && cookie && cookieErrorText(errTail) && jobs.get(job.id) === job) {
+        cookies.markBad(cookie, ytdlpError(errTail));
+        tried.add(cookieKey(cookie));
+        removeTemp(job.id);
+        start(job, tried);
         return;
       }
       finish(job, { status: "failed", title, uploader, duration, error: spawnErr ? `không chạy được yt-dlp: ${spawnErr.message}` : ytdlpError(errTail) });
@@ -326,6 +524,32 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
     return true;
   };
 
+  // Số byte đã tải của việc đang tải: cộng các file tạm <id>.dl.* (video + tiếng tải riêng rồi ghép).
+  const downloadedBytes = (id: string): number => {
+    let n = 0;
+    try {
+      for (const f of fs.readdirSync(dir)) if (f.startsWith(`${id}.dl.`)) n += fs.statSync(path.join(dir, f)).size;
+    } catch {
+      /* thư mục / file vừa bị xoá — bỏ qua */
+    }
+    return n;
+  };
+
+  const ORDER: Record<FetchStatus, number> = { downloading: 0, queued: 1, done: 2, failed: 3 };
+  const list = (): FetchQueueView => ({
+    concurrency,
+    serveOnly: !!o.serveOnly,
+    now: Date.now(),
+    cookies: cookies.view(),
+    jobs: [...jobs.values()]
+      .map((j): FetchJobListItem => ({
+        ...j,
+        ...(j.status === "queued" ? { position: queue.indexOf(j.id) + 1 } : {}),
+        ...(j.status === "downloading" ? { downloaded: downloadedBytes(j.id) } : {}),
+      }))
+      .sort((a, b) => ORDER[a.status] - ORDER[b.status] || (a.position ?? 0) - (b.position ?? 0) || (a.startedAt ?? a.queuedAt) - (b.startedAt ?? b.queuedAt)),
+  });
+
   const sweep = (now = Date.now()) => {
     for (const [id, j] of jobs) {
       if (j.status === "done" && now - j.lastAccess > keepMs) {
@@ -347,7 +571,7 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
 
   const handler: http.RequestListener = (req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
-    if (url.pathname === "/health") return send(res, 200, { ok: true });
+    if (url.pathname === "/health") return send(res, 200, { ok: true, serveOnly: !!o.serveOnly });
     const auth = String(req.headers.authorization ?? "");
     if (!auth.startsWith("Bearer ") || !sameToken(auth.slice(7).trim(), o.token)) return send(res, 401, { error: "unauthorized" });
 
@@ -370,10 +594,21 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
           return send(res, 400, { error: "bad_json" });
         }
         if (!/^https?:\/\/\S+$/i.test(link) || link.length > 2000) return send(res, 400, { error: "bad_url", message: "cần url http(s)" });
+        if (o.serveOnly) {
+          // Chỉ phát file: video đã tải sẵn thì trả link, không tải mới.
+          const j = jobs.get(jobIdFor(link));
+          if (j?.status === "done" && fs.existsSync(mp4(j.id))) {
+            j.lastAccess = Date.now();
+            return send(res, 200, publicJob(j));
+          }
+          return send(res, 503, { error: "serve_only", message: "máy tải đang ở chế độ chỉ phát file — không nhận tải video mới" });
+        }
         send(res, 200, publicJob(enqueue(link)));
       });
       return;
     }
+
+    if (req.method === "GET" && url.pathname === "/fetch") return send(res, 200, list());
 
     const m = /^\/fetch\/([^/]+)$/.exec(url.pathname);
     if (req.method === "DELETE" && m) return send(res, remove(m[1]) ? 200 : 404, { ok: true });
@@ -398,6 +633,7 @@ export function createFetchService(o: FetchServiceOptions): FetchService {
   return {
     handler,
     enqueue,
+    list,
     get: (id) => jobs.get(id),
     remove,
     sweep,

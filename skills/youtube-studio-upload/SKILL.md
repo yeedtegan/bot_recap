@@ -39,9 +39,24 @@ JSON `jobs`: mỗi mục là một phim ĐỦ TẬP, theo thứ tự sheet:
 `jobs` chỉ gồm các phần LIỀN MẠCH từ phần 1 đã recap xong (phần sau chỗ còn đang recap / lỗi thì chờ lần sau) — không tự upload
 phần nào ngoài `jobs`. `jobs` rỗng → báo "không có phần nào cần upload" (kèm file `csv` trong JSON để người dùng xem), dừng.
 
+## Nhịp thao tác (BẮT BUỘC — giống người thật, tránh bị YouTube coi là bot)
+
+- **Sau mỗi bước nhập dữ liệu** trên Studio (dán tiêu đề, dán mô tả, chọn file, chọn / tạo danh sách phát, chọn "không dành cho
+  trẻ em", chọn chế độ hiển thị, bấm Tiếp / Lưu / Xuất bản…): đợi **ngẫu nhiên 5–20 giây** rồi mới làm bước tiếp:
+  ```bash
+  s=$((5 + RANDOM % 16)); echo "đợi ${s}s"; sleep $s
+  ```
+- **Sau khi upload xong 1 video** (đã xuất bản và đã `--mark`, bước 2.7–2.8): đợi **ngẫu nhiên 4–8 phút** rồi mới sang video kế
+  (gọi Bash với `timeout` 600000):
+  ```bash
+  s=$((240 + RANDOM % 241)); echo "đợi $((s / 60))p$((s % 60))s trước video kế"; sleep $s
+  ```
+  Video cuối cùng của lần chạy thì không cần đợi. Phần được dùng lại (trùng tiêu đề, không upload) không tính là upload xong.
+- Mỗi lần đợi tính lại số ngẫu nhiên mới (không dùng một con số cố định). Không gộp nhiều bước nhập vào một lần để bỏ qua lúc đợi.
+
 ## 2. Upload từng phần (đúng thứ tự, xong phần này mới sang phần sau)
 
-Với mỗi phim, mỗi mục `upload[]`:
+Với mỗi phim, mỗi mục `upload[]` (nhớ đợi theo mục "Nhịp thao tác" ở trên):
 
 1. Làm bước 2 (chống trùng) TRƯỚC; chỉ khi cần upload mới tải video: `curl -fL --retry 3 -o "<tmp>/<key không có ':'>.mp4" "<recapUrl>"` (kiểm file > 1 MB).
 2. **Chống upload trùng** (bắt buộc, mỗi phần): mở **studio.youtube.com → Nội dung (Content)**, ô tìm kiếm / lọc theo đúng `title`.
@@ -73,6 +88,7 @@ Với mỗi phim, mỗi mục `upload[]`:
    ```
    Lỗi (sai key / ID) → sửa rồi chạy lại lệnh, không upload lại video.
 8. Xoá file tạm của phần này.
+9. Còn video cần upload → đợi ngẫu nhiên 4–8 phút (mục "Nhịp thao tác") rồi mới sang phần kế.
 
 Mục `addToPlaylist[]`: Studio → mở video `videoId` → Chi tiết → Danh sách phát → **đã tích sẵn `playlist.title` thì giữ nguyên**
 (không thêm lần 2), chưa thì tích chọn → Lưu, rồi `--mark "<key>" --video-id <videoId>` (cùng ID).

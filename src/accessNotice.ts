@@ -39,17 +39,16 @@ export function accessGuard(allowed: (ctx: Context) => boolean, reason: DenyReas
   };
 }
 
-/** Lý do cho bot recap chính: chỉ nhận lệnh trong nhóm GROUP_CHAT_ID / GROUP_CHAT_ID_TEST. */
+/** Lý do cho bot recap chính: dùng trong chat riêng với người có trong ADMINS / BOT_USERS (nhóm chỉ khi đặt GROUP_CHAT_ID). */
 export function recapBotDenyReason(info: DeniedInfo): string {
   if (info.chatType === "private") {
     return [
-      "⛔ Bot recap chỉ nhận lệnh trong nhóm đã cấu hình (GROUP_CHAT_ID), không nhận chat riêng.",
-      `Id Telegram của bạn: ${info.userId ?? "?"} (thêm vào ADMINS nếu cần gửi cookies).`,
-      "Thêm bot vào nhóm rồi gõ /start trong nhóm.",
+      "⛔ Bạn chưa có quyền dùng bot recap.",
+      `Id Telegram của bạn: ${info.userId ?? "?"} — nhờ admin thêm vào BOT_USERS (hoặc ADMINS nếu cần gửi cookies) trong .env của bot recap rồi pm2 restart bot_recap.`,
     ].join("\n");
   }
   return [
-    `⛔ Nhóm này chưa được cấu hình cho bot recap (id nhóm: ${info.chatId}).`,
-    `Đặt GROUP_CHAT_ID=${info.chatId} (hoặc GROUP_CHAT_ID_TEST) trong .env của bot recap rồi pm2 restart bot_recap.`,
+    "⛔ Bot recap dùng trong chat riêng, không nhận lệnh trong nhóm — nhắn riêng cho bot rồi gõ /start.",
+    `(Id nhóm: ${info.chatId} — muốn dùng nhóm thì đặt GROUP_CHAT_ID=${info.chatId} trong .env của bot recap.)`,
   ].join("\n");
 }

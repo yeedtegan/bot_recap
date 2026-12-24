@@ -22,8 +22,9 @@ test("accessGuard: chỗ có quyền → chạy tiếp; chat riêng không quy�
 
   await guard(fakeCtx({ id: 42, type: "private" }, 42, "/start", replies), next);
   assert.equal(passed, 1, "không có quyền → không chạy handler");
-  assert.match(replies[0], /không nhận chat riêng/);
+  assert.match(replies[0], /chưa có quyền/);
   assert.match(replies[0], /Id Telegram của bạn: 42/);
+  assert.match(replies[0], /BOT_USERS/);
 
   // Lệnh luôn được trả lời; tin thường trong 1 phút thì im.
   await guard(fakeCtx({ id: 42, type: "private" }, 42, "/test", replies), next);
@@ -41,9 +42,10 @@ test("accessGuard: nhóm chưa cấu hình chỉ trả lời khi có lệnh, kè
   await guard(fakeCtx({ id: -555, type: "group" }, 7, "nói chuyện thường", replies), async () => {});
   assert.equal(replies.length, 0);
   await guard(fakeCtx({ id: -555, type: "group" }, 7, "/start", replies), async () => {});
+  assert.match(replies[0], /chat riêng/);
   assert.match(replies[0], /GROUP_CHAT_ID=-555/);
   await guard(fakeCtx({ id: 7, type: "private" }, 7, "/start", replies), async () => {});
-  assert.match(replies[1], /không nhận chat riêng/);
+  assert.match(replies[1], /chưa có quyền/);
   assert.match(replies[1], /Id Telegram của bạn: 7/);
 });
 

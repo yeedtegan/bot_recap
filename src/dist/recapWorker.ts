@@ -38,7 +38,7 @@ import { pipeline } from "node:stream/promises";
 import type { Dispatcher } from "undici";
 import type { FailKind } from "./taskStore";
 import type { WorkerInfo } from "./workers";
-import { RECAP_KIND, RECAP_PROVIDER, type RecapTaskPayload } from "./recapCoordinator";
+import { RECAP_KIND, RECAP_PROVIDER, SOURCE_MISSING, type RecapTaskPayload } from "./recapCoordinator";
 import { RecapNoOutputError, recapSkillDir, runRecap, type RecapLang, type RecapRunResult } from "../recap/runRecap";
 import { cookieFailureSite, videoUnavailableReason, cookieFilesEnv, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
 
@@ -346,6 +346,8 @@ export class RecapWorker {
           : `▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
       );
       const source = payload.source ? await this.fetchSource(payload.source, sourceFile, infoFile, step) : null;
+      // Việc có video tải sẵn mà không kéo được → KHÔNG tự tải (YouTube chặn máy worker): báo lỗi, bot điều phối nhờ máy tải tải lại.
+      if (payload.source && !source) throw new Error(`${SOURCE_MISSING} không kéo được video gốc từ máy tải (${payload.source.url})`);
       const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step, source);
       if (this.current?.cancelled) throw new CancelledError("bị dừng");
       // Tiêu đề video: download.sh ghi dòng INFO lúc tải (không gọi yt-dlp riêng — bớt 1 lượt gọi YouTube / việc).
@@ -457,7 +459,7 @@ export class RecapWorker {
 
   /**
    * Kéo video gốc từ máy tải về `dest` (tải tiếp phần còn thiếu khi đứt mạng, thử 5 lần) + ghi dòng INFO vào infoFile (tiêu đề video).
-   * Không được → null (skill tự tải từ link).
+   * Không được → null (việc báo lỗi SOURCE_MISSING — bot điều phối nhờ máy tải tải lại, worker không tự tải).
    */
   private async fetchSource(
     src: NonNullable<RecapTaskPayload["source"]>,
@@ -489,7 +491,7 @@ export class RecapWorker {
           signal: AbortSignal.timeout(2 * 3600_000),
         });
         if (res.status === 404) {
-          step("máy tải không còn video gốc → skill tự tải từ link");
+          step("máy tải không còn video gốc → báo bot điều phối nhờ tải lại");
           return null;
         }
         if ((res.status !== 200 && res.status !== 206) || !res.body) throw new Error(`HTTP ${res.status}`);
@@ -505,7 +507,7 @@ export class RecapWorker {
         if (attempt < 5) await new Promise((r) => setTimeout(r, Math.min(30_000, 3000 * attempt)));
       }
     }
-    step("không kéo được video gốc → skill tự tải từ link");
+    step("không kéo được video gốc → báo bot điều phối nhờ tải lại");
     return null;
   }
 

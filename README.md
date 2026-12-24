@@ -1,6 +1,6 @@
 # bot_recap — bot Telegram recap phim FilmFever
 
-Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`claude -p`) làm theo skill recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, nhạc nền, dựng video dọc 9:16. Bot gửi link video recap vào nhóm.
+Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`claude -p`) làm theo skill recap: tải video, lấy lời thoại, viết kịch bản, đọc lời, nhạc nền, dựng video dọc 9:16. Bot dùng trong **chat riêng** (người có trong `ADMINS` / `BOT_USERS`), gửi link video recap vào chat riêng của họ.
 
 ## Chức năng
 
@@ -14,7 +14,7 @@ Tách từ repo `generate_video`: chỉ phần recap phim. Claude Code CLI (`cla
   link của cùng video đều ra cùng kết quả. Gửi tiếp link khác thoải mái; bấm nút khác để thoát.
 - **Recap theo Google Sheet** (`RECAP_SHEET_URL`):
   - Bot đọc trang "film recap" mỗi lần tối đa 10 link mới. Worker nhận hết việc thì đọc tiếp; hết link mới thì 10 phút đọc lại một lần.
-  - Bot giao việc cho **recap-worker** (máy phụ). Xong thì gửi vào nhóm: `🎬 Phim <tên> phần <k>: <link>` (phim chỉ có 1 link thì không ghi phần).
+  - Bot giao việc cho **recap-worker** (máy phụ). Xong thì gửi thông báo (chat riêng ADMINS + BOT_USERS, hoặc `NOTIFY_CHAT_IDS`): `🎬 Phim <tên> phần <k>: <link>` (phim chỉ có 1 link thì không ghi phần).
   - Sổ `storage/recap-sheet/state.json` giữ các link đã xử lý, nên không recap lại.
   - API tra link: `GET /dist/recap?link=<link video gốc>` (header `Authorization: Bearer <RECAP_API_TOKEN hoặc DIST_TOKEN>`)
     trả `{found, status, recapUrl, title, episode, …}`. `status`: `queued` (chưa xong; `task` = `pending` chờ worker /
@@ -83,9 +83,13 @@ VPS hay bị YouTube chặn ("Sign in to confirm you're not a bot") và cookie c
 3. Video xong thì bot điều phối mới giao việc cho worker, kèm link file trên đúng máy đã tải. Worker kéo file về (tải tiếp khi
    đứt mạng), `download.sh` dùng luôn file đó, không gọi yt-dlp, không cần cookie.
 4. Bot điều phối luôn giữ số video chờ sẵn = số luồng recap đang online (video đang tải + việc đã giao chưa ai nhận).
-5. Nhận video recap (hoặc việc lỗi hẳn) thì báo máy tải xoá video gốc. Máy tải báo video không còn thì báo lỗi luôn. Máy tải lỗi (vd YouTube chặn "not a bot") thì **không** đẩy ngay
-   cho worker: `FETCH_SERVER_RETRY_MIN` (10) phút sau nhờ tải lại, báo nhóm "máy tải bị YouTube chặn — cần cookie" (mỗi máy ≤ 1 lần / 2 giờ);
-   chỉ quá `FETCH_SERVER_WAIT_MIN` kể từ lần nhờ đầu mới giao worker. Worker đứng đợi cookies với việc như vậy → rút lại, nhờ máy tải lần nữa.
+5. Nhận video recap (hoặc việc lỗi hẳn) thì báo máy tải xoá video gốc. Máy tải báo video không còn thì báo lỗi luôn. Link máy tải nhận thì **không bao giờ giao worker tự tải**:
+   - Máy tải lỗi (vd YouTube chặn "not a bot") → `FETCH_SERVER_RETRY_MIN` (10) phút sau nhờ tải lại, mãi tới khi được; báo "máy tải bị
+     YouTube chặn — cần cookie" (mỗi máy ≤ 1 lần / 2 giờ). Đang tải lâu cũng cứ đợi (máy tải tự huỷ lượt tải quá 2 giờ rồi nhờ lại).
+   - Worker không kéo được file từ máy tải (máy tải mất file / không với tới) → worker báo lỗi `SOURCE_MISSING`, bot rút việc, nhờ máy tải
+     tải lại rồi giao lại.
+   - Việc sổ cũ đã giao worker tự tải mà chưa ai nhận / worker đứng đợi cookies → rút lại, đưa qua máy tải.
+   Link không máy tải nào nhận (`sites`) thì vẫn giao worker như cũ.
 
 Nhiều máy tải: chép `fetch-servers.example.json` thành `fetch-servers.json`, điền máy + token, rồi đặt
 `FETCH_SERVERS_FILE=./fetch-servers.json` trong `.env` bot điều phối. Mỗi máy có `sites` riêng (youtube, facebook, tiktok, all, tên
@@ -114,14 +118,28 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\fetch-server.ps1 status
 cài Node / yt-dlp / ffmpeg (winget) nếu thiếu, `npm ci`, ghi `FETCH_SERVER_*` vào `.env` (host mặc định IP Tailscale, token
 giữ cũ hoặc tự tạo), mở tường lửa, tạo tác vụ `RecapFetchServer`, rồi in dòng khai cho `fetch-servers.json`. Mặc định chạy khi đăng
 nhập; `-AtStartup` chạy khi bật máy (không cần đăng nhập, nhưng không đọc được cookie trình duyệt — dùng `-CookiesFile`). Chrome / Edge
-trên Windows mã hoá cookie kiểu App-Bound nên yt-dlp thường không đọc được: dùng Firefox hoặc file cookies. Log:
+trên Windows mã hoá cookie kiểu App-Bound nên yt-dlp thường không đọc được: dùng Firefox hoặc file cookies. Không đặt
+`FETCH_SERVER_COOKIES_BROWSER` lẫn `FETCH_SERVER_COOKIES` → máy tải tự dùng cookie **Firefox** (nếu máy có Firefox; `none` → tắt). Log:
 `storage\fetch-server-logs\fetch-server.log`.
 
 YouTube báo `Sign in to confirm you're not a bot` ở máy tải → cho máy tải đọc cookie thẳng từ trình duyệt (luôn là cookie mới nhất,
 không lo file cookie chết): đăng nhập tài khoản YouTube **phụ** trên Chrome của máy tải, thử trước
 `yt-dlp --cookies-from-browser chrome --skip-download --print title "<link>"` (macOS hỏi Keychain → "Always Allow"), rồi đặt
 `FETCH_SERVER_COOKIES_BROWSER=chrome` (profile khác: `chrome:Profile 1`; hoặc `firefox`, `safari`) trong `.env` và khởi động lại
-fetch-server. Có biến này thì bỏ qua `FETCH_SERVER_COOKIES` (file cookies).
+fetch-server.
+
+**Nhiều file cookies — file này lỗi thì chuyển sang file khác**: `FETCH_SERVER_COOKIES` nhận nhiều file (`a.txt,b.txt`) hoặc 1 **thư mục**
+(mọi `*.txt` trong đó, đọc lại mỗi lượt tải — thả file mới vào là dùng, không cần khởi động lại); `FETCH_SERVER_COOKIES_BROWSER` cũng
+nhận nhiều trình duyệt / profile (`firefox,chrome:Profile 1`). Tất cả gộp thành 1 danh sách (trình duyệt trước, rồi file): máy tải dùng
+1 nguồn tới khi lỗi (YouTube chặn "not a bot", không đọc được cookie, 429) → đánh dấu nguồn đó lỗi, nghỉ
+`FETCH_SERVER_COOKIES_COOLDOWN_MIN` (60) phút, **tải lại ngay bằng nguồn kế**. File lỗi được thay (lưu đè file mới) → dùng lại ngay.
+Mọi nguồn đều lỗi → việc báo lỗi, bot điều phối báo "máy tải bị YouTube chặn" và nhờ lại sau. Xem nguồn nào đang dùng / đang lỗi:
+`npm run -s fetch-status` (dòng 🍪) hoặc log máy tải.
+
+**Chế độ chỉ phát file**: `FETCH_SERVER_SERVE_ONLY=true` trong `.env` máy tải (rồi khởi động lại fetch-server) → máy tải chỉ phát link
+các video đã tải sẵn cho worker kéo về (`/files/…`, hỏi trạng thái, xoá vẫn chạy), **không nhận tải video mới**: `POST /fetch` với
+video chưa có trả 503 `serve_only`, bot điều phối chuyển sang máy tải kế (hết máy thì đợi rồi nhờ lại). `/health` báo
+`serveOnly`. Không cần yt-dlp / ffmpeg ở chế độ này. Dùng khi muốn ngừng tải trên máy đó mà vẫn giữ video đang chờ worker lấy.
 
 ## Tài khoản Claude
 
@@ -140,7 +158,7 @@ Kho chưa có token hoặc worker không với tới bot thì máy đó dùng `C
 
 ```bash
 npm install
-cp .env.example .env            # điền BOT_TOKEN (bot RIÊNG), GROUP_CHAT_ID, ADMINS, PUBLIC_BASE_URL, DIST_TOKEN, CLAUDE_CLI_OAUTH_TOKENS
+cp .env.example .env            # điền BOT_TOKEN (bot RIÊNG), ADMINS (+ BOT_USERS), mỗi người nhắn /start cho bot, PUBLIC_BASE_URL, DIST_TOKEN, CLAUDE_CLI_OAUTH_TOKENS
 bash deploy/setup-vps.sh        # ffmpeg, tesseract, yt-dlp, edge-tts, sharp cho skill… (Ubuntu/Debian)
 npm run dev                     # chạy bot (tsx watch)
 npm run build && npm start      # bản build
@@ -158,7 +176,7 @@ Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.con
 |---|---|
 | `src/index.ts`, `src/bot.ts` | khởi động, nút và hội thoại Telegram |
 | `src/recap/` | `runRecap.ts` (1 lần recap), `recapQueue.ts` (hàng đợi nút recap), `sheet.ts` (đọc Google Sheet), `filmStatus.ts` (tra phim theo dòng) |
-| `src/dist/` | bot điều phối recap: `api.ts` (HTTP cho worker), `taskStore.ts`, `recapCoordinator.ts` (sheet → việc → link vào nhóm), `recapWorker.ts`, `workerStatus.ts` (báo cáo tiến độ) |
+| `src/dist/` | bot điều phối recap: `api.ts` (HTTP cho worker), `taskStore.ts`, `recapCoordinator.ts` (sheet → việc → link gửi thông báo), `recapWorker.ts`, `workerStatus.ts` (báo cáo tiến độ) |
 | `src/claude/` | `cli.ts` (chạy `claude -p` tách tiến trình, chọn tài khoản), `broker.ts` (mượn tài khoản từ kho), `brokerServer.ts` (kho tài khoản của bot điều phối) |
 | `src/cookies/` | cookies Facebook / YouTube cho yt-dlp |
 | `src/files/` | server phát link video |
@@ -176,6 +194,8 @@ npm run youtube-upload -- --dry-run   # danh sách phim + link recap, kế hoạ
 npm run -s worker-status -- --watch   # máy bot điều phối: worker đang làm phim nào, bước nào, bao lâu; hàng đợi; cảnh báo treo
 npm run -s film-status -- 3,9         # máy bot điều phối: phim ở dòng 3, 9 trên sheet — từng phần xong chưa, link recap (12-20: khoảng dòng; --json)
 npm run -s link-status -- <link> …     # máy bot điều phối: tiến độ theo link video gốc — như nút 🔎 + worker nào, bước nào, bao lâu (--watch, --json, --file links.txt)
+npm run -s fetch-status                # hàng chờ máy tải: đang tải (bao nhiêu GB, bao lâu), chờ tải, đã tải chờ worker, lỗi + sổ bot (--server tên, --url U --token T, --all, --watch, --json)
+npm run -s fetch-backlog               # máy bot điều phối: video đã tải ở máy tải nhưng CHƯA giao worker (theo máy, GB, chờ bao lâu) + video thừa ở máy tải (--watch, --json)
 ```
 
 Phải khởi động lại bot / worker để nhận code hoặc skill mới.

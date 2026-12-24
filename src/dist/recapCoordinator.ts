@@ -17,7 +17,9 @@
  * Máy tải (FETCH_SERVER_URL — src/fetch/fetchServer.ts, máy IP nhà): link YouTube KHÔNG giao worker ngay — bot điều phối nhờ máy tải
  * tải video gốc trước, xong mới giao việc kèm link file (payload.source; worker kéo file về, skill không gọi yt-dlp). Luôn tải
  * trước số video = số luồng recap đang online (video đang tải + video đã có mà chưa worker nào nhận). Máy tải báo video không
- * còn → báo lỗi luôn; lỗi khác / đợi quá FETCH_SERVER_WAIT_MIN → giao worker tự tải như cũ. Nhận video recap (hoặc việc lỗi hẳn)
+ * còn → báo lỗi luôn; lỗi khác → FETCH_SERVER_RETRY_MIN phút sau nhờ tải lại (mãi tới khi được — KHÔNG giao worker tự tải);
+ * đang tải lâu cũng cứ đợi (máy tải tự huỷ lượt tải quá 2 giờ → báo lỗi → nhờ lại). Worker không kéo được file từ máy tải → bot
+ * rút việc, nhờ máy tải tải lại (worker không tự tải). Nhận video recap (hoặc việc lỗi hẳn)
  * → báo máy tải xoá video gốc. Có máy tải thì đọc lô sheet kế khi mọi link đã gửi máy tải và còn thiếu video chờ sẵn.
  * Việc đã giao worker TỰ TẢI (giao trước khi bật máy tải) mà chưa ai nhận, hoặc worker đang đứng đợi cookies → rút lại, đưa
  * qua máy tải (worker đang đợi nhận lệnh huỷ ở heartbeat kế). Việc đang recap bình thường không đụng tới.
@@ -34,6 +36,8 @@ import { fetchErrorBotCheck, fetchErrorUnavailable, sourceFetcherFromEnv, type F
 export const RECAP_KIND = "recap";
 export const RECAP_PROVIDER = "claude";
 export const RECAP_GROUP = "recap-sheet";
+/** Đầu câu lỗi worker báo khi không kéo được video gốc từ máy tải (src/dist/recapWorker.ts) → bot nhờ máy tải tải lại. */
+export const SOURCE_MISSING = "SOURCE_MISSING:";
 
 /** Dữ liệu gửi worker. */
 export interface RecapTaskPayload {
@@ -47,7 +51,7 @@ export interface RecapTaskPayload {
 
 /**
  * Video gốc nhờ máy tải: idle = chưa gửi máy tải, waiting = máy tải đang tải, ready = có file (đã / sẽ giao worker kèm source),
- * skipped = thôi (máy tải lỗi / đợi quá lâu) — worker tự tải.
+ * skipped = (bản cũ) máy tải bỏ, worker tự tải — giờ không dùng nữa: việc như vậy chưa ai nhận → rút lại đưa qua máy tải.
  */
 export interface RecapFetchState {
   status: "idle" | "waiting" | "ready" | "skipped";
@@ -403,13 +407,12 @@ export class RecapSheetDispatcher {
     const moved: RecapItem[] = [];
     for (const it of this.items()) {
       if (it.status !== "queued" || !f.wants(it.link)) continue;
-      // Đã qua máy tải nhưng máy tải bỏ (lỗi / quá lâu) → worker tự tải: chỉ rút lại khi worker đứng đợi cookies.
-      const skipped = it.fetch?.status === "skipped";
-      if (it.fetch && !skipped) continue;
+      // Chưa qua máy tải, hoặc bản cũ đã bỏ máy tải (skipped) → worker tự tải: chưa ai nhận / worker đứng đợi cookies → rút lại.
+      if (it.fetch && it.fetch.status !== "skipped") continue;
       const t = this.store.get(it.taskId);
       if (!t || (t.payload as RecapTaskPayload | null)?.source) continue;
       const waiting = t.status === "leased" && stuck.has(t.taskId);
-      if (skipped ? !waiting : t.status !== "pending" && !waiting) continue;
+      if (t.status !== "pending" && !waiting) continue;
       await this.store.cancelTask(t.taskId);
       it.fetch = { status: "idle" };
       moved.push(it);
@@ -484,25 +487,14 @@ export class RecapSheetDispatcher {
         st.error = job.error;
         st.failures = (st.failures ?? 0) + 1;
         if (fetchErrorBotCheck(job.error)) await this.warnBotCheck(st.server, err);
-        // Máy tải lỗi (vd YouTube chặn "not a bot"): KHÔNG đẩy ngay cho worker (cookies worker thường cũng chết) — đợi rồi nhờ tải
-        // lại; quá maxWaitMs kể từ lần nhờ đầu mới giao worker tự tải.
-        if (this.now() - (st.firstAt ?? st.requestedAt ?? this.now()) < (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
-          const retryMs = this.opts.fetcher?.retryMs ?? 10 * 60_000;
-          Object.assign(st, { status: "idle", retryAt: this.now() + retryMs });
-          this.log(`máy tải lỗi dòng ${it.row} (lần ${st.failures}) → ${Math.round(retryMs / 60_000)} phút sau nhờ tải lại: ${err}`);
-          return;
-        }
-        st.status = "skipped";
-        this.log(`máy tải lỗi dòng ${it.row} (lần ${st.failures}, quá thời gian thử) → giao worker tự tải: ${err}`);
-        await this.dispatch([it]);
+        // Máy tải lỗi (vd YouTube chặn "not a bot"): KHÔNG giao worker tự tải — đợi rồi nhờ máy tải tải lại, tới khi được.
+        const retryMs = this.opts.fetcher?.retryMs ?? 10 * 60_000;
+        Object.assign(st, { status: "idle", retryAt: this.now() + retryMs });
+        this.log(`máy tải lỗi dòng ${it.row} (lần ${st.failures}) → ${Math.round(retryMs / 60_000)} phút sau nhờ tải lại: ${err}`);
         return;
       }
     }
-    if (this.now() - (st.firstAt ?? st.requestedAt ?? this.now()) > (this.opts.fetcher?.maxWaitMs ?? 3 * 3600_000)) {
-      st.status = "skipped";
-      this.log(`máy tải quá lâu chưa xong dòng ${it.row} → giao worker tự tải.`);
-      await this.dispatch([it]);
-    }
+    // Đang tải / xếp hàng ở máy tải lâu cũng cứ đợi (máy tải tự huỷ lượt tải quá 2 giờ → báo lỗi → nhờ lại) — không giao worker tự tải.
   }
 
   /** Máy tải → lúc báo nhóm gần nhất "bị YouTube chặn" (mỗi máy tối đa 1 lần / 2 giờ). */
@@ -588,6 +580,16 @@ export class RecapSheetDispatcher {
     const item = this.itemOf(task);
     if (!item) return;
     const st = this.store.get(task.taskId)?.status;
+    // Worker không kéo được video gốc từ máy tải (máy tải mất file / không với tới) → rút việc, nhờ máy tải tải lại (worker không tự tải).
+    if (error.startsWith(SOURCE_MISSING) && this.opts.fetcher && item.status === "queued") {
+      if (st === "pending" || st === "blocked") await this.store.cancelTask(task.taskId);
+      const retryMs = this.opts.fetcher.retryMs ?? 10 * 60_000;
+      item.fetch = { status: "idle", retryAt: this.now() + retryMs, ...(item.fetch?.firstAt ? { firstAt: item.fetch.firstAt } : {}), error: error.slice(0, 500) };
+      item.updatedAt = this.now();
+      this.save();
+      this.log(`worker không kéo được video gốc dòng ${item.row} → ${Math.round(retryMs / 60_000)} phút sau nhờ máy tải tải lại: ${error.split("\n")[0].slice(0, 200)}`);
+      return;
+    }
     // Còn lượt thử (pending lại) / tài khoản hết lượt (trả lại hàng đợi) → chưa báo.
     if (st !== "failed" && st !== "blocked") return;
     if (st === "blocked") await this.store.cancelTask(task.taskId);

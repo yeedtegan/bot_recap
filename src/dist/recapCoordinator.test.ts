@@ -560,12 +560,11 @@ function fakeFetcher(base = "http://fetch") {
     remove: async (id) => {
       removed.push(id);
     },
-    maxWaitMs: 3600_000,
   };
   return { jobs, requested, removed, fetcher };
 }
 
-test("máy tải: tải trước số video = số luồng, xong mới giao việc kèm source; video không còn → báo lỗi; lỗi khác → worker tự tải; nhận recap → xoá video gốc", async () => {
+test("máy tải: tải trước số video = số luồng, xong mới giao việc kèm source; video không còn → báo lỗi; lỗi khác → nhờ tải lại; nhận recap → xoá video gốc", async () => {
   const f = fakeFetcher();
   const parts = [1, 2, 3, 4, 5].map((n) => part(n, `Phim ${n}`, 1, 1));
   let lanes = 2;
@@ -618,6 +617,54 @@ test("máy tải: tải trước số video = số luồng, xong mới giao vi�
   assert.ok(f.removed.includes("j1"));
   assert.equal(s.disp.lookup(parts[0].link).status, "done");
   assert.equal(s.disp.lookup(parts[0].link).status, "done");
+});
+
+test("máy tải: lỗi mãi / tải lâu bao nhiêu cũng KHÔNG giao worker tự tải — cứ nhờ máy tải tải lại", async () => {
+  const f = fakeFetcher();
+  const s = await setup([part(1, "Phim A", 1, 1)], { fetcher: f.fetcher, lanes: () => 1 });
+  await s.disp.tick();
+  const id = recapTaskId("yt:vid1");
+  for (let i = 0; i < 30; i++) {
+    f.jobs.set("j1", { id: "j1", status: "failed", error: "ERROR: [youtube] vid1: Sign in to confirm you’re not a bot." });
+    await s.disp.tick();
+    assert.equal(s.store.get(id), undefined, `lỗi lần ${i + 1} → chưa giao worker`);
+    s.advance(10 * 60_000 + 1);
+    f.jobs.set("j1", { id: "j1", status: "downloading" });
+    await s.disp.tick();
+  }
+  assert.equal(f.requested.length, 31, "mỗi 10 phút nhờ tải lại");
+  // Đang tải 10 giờ vẫn đợi.
+  s.advance(10 * 3600_000);
+  await s.disp.tick();
+  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).fetch, "waiting");
+  assert.equal(s.store.get(id), undefined);
+  f.jobs.set("j1", { id: "j1", status: "done", size: 7 });
+  await s.disp.tick();
+  assert.equal((s.store.get(id)!.payload as RecapTaskPayload).source?.url, "http://fetch/files/j1.mp4");
+});
+
+test("worker không kéo được video gốc từ máy tải (SOURCE_MISSING) → rút việc, nhờ máy tải tải lại, không để worker tự tải", async () => {
+  const f = fakeFetcher();
+  f.jobs.set("j1", { id: "j1", status: "done", size: 7 });
+  const s = await setup([part(1, "Phim A", 1, 1)], { fetcher: f.fetcher, lanes: () => 1 });
+  await s.disp.tick();
+  const id = recapTaskId("yt:vid1");
+  const l = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+  assert.equal(l?.task.taskId, id);
+  const err = "SOURCE_MISSING: không kéo được video gốc từ máy tải (http://fetch/files/j1.mp4)";
+  await s.store.fail(id, l!.leaseToken, "transient", err);
+  await s.disp.hooks.onFail!(s.store.get(id)!, "transient", err);
+  assert.equal(s.store.get(id)?.status, "cancelled", "còn lượt thử cũng không để worker làm lại (sẽ tự tải)");
+  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).status, "queued");
+  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).fetch, "idle");
+  f.jobs.delete("j1"); // máy tải mất file → tải lại
+  s.advance(10 * 60_000 + 1);
+  await s.disp.tick();
+  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).fetch, "waiting");
+  f.jobs.set("j1", { id: "j1", status: "done", size: 7 });
+  await s.disp.tick();
+  assert.equal(s.store.get(id)?.status, "pending");
+  assert.equal((s.store.get(id)!.payload as RecapTaskPayload).source?.url, "http://fetch/files/j1.mp4");
 });
 
 test("worker: việc có video tải sẵn → kéo file từ máy tải, skill nhận RECAP_SOURCE_FILE, không đợi cookies đã chết", async () => {
@@ -706,24 +753,32 @@ test("bật máy tải sau: việc đã giao worker tự tải mà chưa ai nh�
   assert.equal(await disp.reroute(), 0, "việc đã có video tải sẵn → không rút lại nữa");
 });
 
-test("máy tải bỏ (quá thời gian thử) → worker tự tải; worker đứng đợi cookies → rút lại, nhờ máy tải lần nữa", async () => {
+test("sổ bản cũ: việc máy tải đã bỏ (skipped, worker tự tải) chưa ai nhận / worker đợi cookies → rút lại đưa qua máy tải; đang recap thì giữ", async () => {
   const f = fakeFetcher();
   const stuck: string[] = [];
-  const s = await setup([part(1, "Phim A", 1, 1)], { fetcher: f.fetcher, lanes: () => 1, waitingCookies: () => stuck });
+  const parts = [part(1, "Phim A", 1, 1), part(2, "Phim B", 1, 1), part(3, "Phim C", 1, 1)];
+  const s = await setup(parts, { batch: 3, fetcher: f.fetcher, lanes: () => 0, waitingCookies: () => stuck });
   await s.disp.tick();
-  f.jobs.set("j1", { id: "j1", status: "failed", error: "ERROR: [youtube] vid1: Sign in to confirm you’re not a bot." });
-  s.advance(3600_001);
-  await s.disp.tick();
-  const id = recapTaskId("yt:vid1");
-  const lease = await s.store.lease("w", ["claude"], [RECAP_KIND]);
-  assert.equal(lease?.task.taskId, id, "máy tải bỏ → worker tự tải");
-  await s.disp.tick();
-  assert.equal(s.store.get(id)?.status, "leased", "worker đang tải bình thường → không rút");
-  stuck.push(id);
-  f.jobs.set("j1", { id: "j1", status: "downloading" });
-  await s.disp.tick();
-  assert.equal(s.store.get(id)?.status, "cancelled", "worker đợi cookies → rút lại");
-  assert.equal(s.disp.lookup(part(1, "", 1, 1).link).fetch, "waiting");
+  // Giả lập sổ bản cũ: 3 việc đã bị "bỏ máy tải" và giao worker tự tải.
+  const ids = parts.map((p) => recapTaskId(p.key));
+  const state = JSON.parse(await fs.readFile(path.join(s.root, "state.json"), "utf-8"));
+  for (const k of Object.keys(state.items)) state.items[k].fetch = { status: "skipped", id: "x" };
+  await fs.writeFile(path.join(s.root, "state.json"), JSON.stringify(state));
+  await s.store.addTasks(ids.map((taskId, i) => ({ taskId, kind: RECAP_KIND, group: "recap-sheet", provider: "claude", payload: { link: parts[i].link, lang: "vi", extra: "", hints: "" }, meta: { key: parts[i].key }, priority: [i], maxAttempts: 2 })));
+  const l1 = await s.store.lease("w1", ["claude"], [RECAP_KIND]);
+  const l2 = await s.store.lease("w2", ["claude"], [RECAP_KIND]);
+  assert.deepEqual([l1?.task.taskId, l2?.task.taskId], [ids[0], ids[1]]);
+  stuck.push(ids[1]);
+  const disp = new RecapSheetDispatcher({
+    store: s.store, sheetUrl: "x", batch: 3, statePath: path.join(s.root, "state.json"),
+    readSheet: async () => parts, notify: async () => {}, log: () => {},
+    fetcher: f.fetcher, lanes: () => 3, waitingCookies: () => stuck,
+  });
+  await disp.tick();
+  assert.equal(s.store.get(ids[0])?.status, "leased", "đang recap → giữ");
+  assert.equal(s.store.get(ids[1])?.status, "cancelled", "đợi cookies → rút");
+  assert.equal(s.store.get(ids[2])?.status, "cancelled", "chưa ai nhận → rút");
+  assert.equal(disp.lookup(parts[2].link).fetch, "waiting");
 });
 
 test("retryFailed: bỏ link lỗi khỏi sổ → đọc sheet lại là recap lại (mặc định giữ link video gốc không còn)", async () => {

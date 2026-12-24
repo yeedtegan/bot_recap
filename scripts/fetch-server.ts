@@ -2,7 +2,8 @@ import "dotenv/config";
 import http from "node:http";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { createFetchService, DEFAULT_FORMAT, DEFAULT_MAX_RES } from "../src/fetch/fetchServer";
+import fs from "node:fs";
+import { createFetchService, DEFAULT_FORMAT, DEFAULT_MAX_RES, firefoxProfileDirs, parseCookieSources, resolveCookiesBrowser } from "../src/fetch/fetchServer";
 import { ensureUserBinOnPath } from "../src/config";
 
 /**
@@ -24,8 +25,16 @@ import { ensureUserBinOnPath } from "../src/config";
  *   FETCH_SERVER_COOKIES_BROWSER  đọc cookie thẳng từ trình duyệt (yt-dlp --cookies-from-browser): chrome, "chrome:Profile 1",
  *                             firefox, safari… — trình duyệt đăng nhập sẵn tài khoản YouTube PHỤ; macOS hỏi Keychain lần đầu
  *                             → "Always Allow". Ưu tiên hơn FETCH_SERVER_COOKIES. Dùng khi YouTube báo "Sign in to confirm you're not a bot".
- *   FETCH_SERVER_COOKIES      file cookies Netscape (tuỳ chọn — IP nhà thường không cần)
+ *                             Không đặt biến này VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox" nếu máy có profile Firefox
+ *                             (Chrome / Edge trên Windows mã hoá cookie App-Bound, yt-dlp không đọc được). "none" → tắt.
+ *   FETCH_SERVER_COOKIES      file cookies Netscape (tuỳ chọn — IP nhà thường không cần). NHIỀU file: phân tách "," hoặc ";",
+ *                             hoặc 1 THƯ MỤC (mọi *.txt trong đó, thả file mới vào là dùng). Cùng với FETCH_SERVER_COOKIES_BROWSER
+ *                             (cũng nhận nhiều trình duyệt / profile) thành 1 danh sách: dùng 1 nguồn tới khi lỗi ("not a bot",
+ *                             không đọc được cookie, 429) → chuyển nguồn kế, tải lại ngay; nguồn lỗi nghỉ FETCH_SERVER_COOKIES_COOLDOWN_MIN.
+ *   FETCH_SERVER_COOKIES_COOLDOWN_MIN  nguồn cookie lỗi nghỉ bao lâu mới thử lại (mặc định 60; file được thay → dùng lại ngay)
  *   FETCH_SERVER_YTDLP        lệnh yt-dlp (mặc định yt-dlp)
+ *   FETCH_SERVER_SERVE_ONLY   true → chỉ phát link file đã tải cho worker kéo về, không nhận tải video mới
+ *                             (POST /fetch trả 503 — bot điều phối chuyển sang máy tải khác / worker tự tải)
  */
 
 function hasCmd(cmd: string): boolean {
@@ -42,15 +51,21 @@ async function main(): Promise<void> {
   const token = (process.env.FETCH_SERVER_TOKEN ?? "").trim();
   if (token.length < 16) throw new Error("Cần FETCH_SERVER_TOKEN (ít nhất 16 ký tự).");
   const ytdlp = process.env.FETCH_SERVER_YTDLP?.trim() || "yt-dlp";
-  if (!hasCmd(ytdlp)) throw new Error(`Không thấy ${ytdlp} — cài yt-dlp trước (brew install yt-dlp / pip install -U yt-dlp).`);
-  if (!hasCmd("ffmpeg")) console.warn("[fetch-server] không thấy ffmpeg — yt-dlp không ghép được video + tiếng.");
+  const serveOnly = /^(1|true|yes|on)$/i.test(process.env.FETCH_SERVER_SERVE_ONLY?.trim() ?? "");
+  if (serveOnly) console.log("[fetch-server] chế độ CHỈ PHÁT FILE (FETCH_SERVER_SERVE_ONLY) — không nhận tải video mới.");
+  else if (!hasCmd(ytdlp)) throw new Error(`Không thấy ${ytdlp} — cài yt-dlp trước (brew install yt-dlp / pip install -U yt-dlp).`);
+  if (!serveOnly && !hasCmd("ffmpeg")) console.warn("[fetch-server] không thấy ffmpeg — yt-dlp không ghép được video + tiếng.");
   const host = process.env.FETCH_SERVER_HOST?.trim() || "0.0.0.0";
   const port = Number(process.env.FETCH_SERVER_PORT ?? 8795) || 8795;
   const dir = path.resolve(process.env.FETCH_SERVER_DIR ?? "./storage/fetch-server");
-  const cookiesBrowser = process.env.FETCH_SERVER_COOKIES_BROWSER?.trim() || undefined;
   const cookiesFile = process.env.FETCH_SERVER_COOKIES?.trim();
+  // Không đặt cả FETCH_SERVER_COOKIES_BROWSER lẫn FETCH_SERVER_COOKIES → mặc định cookie Firefox (nếu máy có Firefox).
+  const cookiesBrowser = resolveCookiesBrowser(process.env.FETCH_SERVER_COOKIES_BROWSER, cookiesFile, () =>
+    firefoxProfileDirs().some((d) => fs.existsSync(d)),
+  );
+  const cookieSources = parseCookieSources(cookiesBrowser, cookiesFile);
   console.log(
-    `[fetch-server] cookie: ${cookiesBrowser ? `trình duyệt ${cookiesBrowser}${cookiesFile ? " (bỏ qua FETCH_SERVER_COOKIES)" : ""}` : cookiesFile ? `file ${cookiesFile}` : "không dùng"}`,
+    `[fetch-server] cookie: ${cookieSources.length ? `${cookieSources.length} nguồn (lỗi thì chuyển nguồn kế): ${cookieSources.map((s) => (s.kind === "browser" ? `trình duyệt ${s.browser}` : s.file)).join(", ")}` : "không dùng"}`,
   );
   const svc = createFetchService({
     dir,
@@ -62,6 +77,8 @@ async function main(): Promise<void> {
     keepMs: (Number(process.env.FETCH_SERVER_KEEP_HOURS ?? 24) || 24) * 3600_000,
     cookiesFile: cookiesFile || undefined,
     cookiesBrowser,
+    cookiesCooldownMs: (Number(process.env.FETCH_SERVER_COOKIES_COOLDOWN_MIN ?? 60) || 60) * 60_000,
+    serveOnly,
     extraArgs: !hasCmd("deno") && hasCmd("node") ? ["--js-runtimes", "node"] : [],
   });
   const server = http.createServer(svc.handler);

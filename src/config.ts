@@ -1,6 +1,6 @@
 /**
  * Cấu hình từ .env (nạp bằng `import "dotenv/config"` ở điểm vào: src/index.ts, scripts/recap-worker.ts).
- * Biến bắt buộc của bot (BOT_TOKEN, GROUP_CHAT_ID) chỉ kiểm khi khởi động bot (requireBotConfig) — worker / test không cần.
+ * Biến bắt buộc của bot (BOT_TOKEN + người dùng ADMINS / BOT_USERS) chỉ kiểm khi khởi động bot (requireBotConfig) — worker / test không cần.
  */
 import os from "node:os";
 import path from "node:path";
@@ -9,13 +9,22 @@ const num = (v: string | undefined, def: number) => {
   const n = Number(v);
   return v !== undefined && v.trim() !== "" && Number.isFinite(n) ? n : def;
 };
+/** Danh sách id phân tách dấu phẩy. */
+const ids = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 export const config = {
   botToken: (process.env.BOT_TOKEN ?? "").trim(),
+  /** Nhóm (tuỳ chọn, cách cũ) — mặc định bot dùng trong chat riêng với ADMINS / BOT_USERS, không cần nhóm. */
   groupChatId: num(process.env.GROUP_CHAT_ID, 0),
   /** Nhóm thử (tuỳ chọn) — bot cũng nhận lệnh ở nhóm này. */
   groupChatIdTest: num(process.env.GROUP_CHAT_ID_TEST, 0),
-  admins: (process.env.ADMINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  /** Admin: dùng bot trong chat riêng + được gửi cookies. */
+  admins: ids(process.env.ADMINS),
+  /** Người dùng thêm (không phải admin) được dùng bot trong chat riêng. */
+  botUsers: ids(process.env.BOT_USERS),
+  /** Chat nhận thông báo (link recap theo sheet, lỗi, máy tải bị chặn, hạn cookies…). Trống → GROUP_CHAT_ID nếu có, không thì
+   *  chat riêng của mọi ADMINS + BOT_USERS (mỗi người phải nhắn /start cho bot trước 1 lần thì bot mới gửi được). */
+  notifyChatIds: ids(process.env.NOTIFY_CHAT_IDS).map(Number).filter((n) => Number.isFinite(n) && n !== 0),
 
   /** Server phát link video recap (không xác thực — tên file khó đoán). */
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? "").trim(),
@@ -36,7 +45,7 @@ export const config = {
 
 /** Kiểm biến bắt buộc của bot Telegram — thiếu → ném lỗi rõ ràng. */
 export function requireBotConfig(): void {
-  const missing = [!config.botToken && "BOT_TOKEN", !config.groupChatId && "GROUP_CHAT_ID"].filter(Boolean);
+  const missing = [!config.botToken && "BOT_TOKEN", !config.admins.length && !config.botUsers.length && !config.groupChatId && "ADMINS (hoặc BOT_USERS)"].filter(Boolean);
   if (missing.length) throw new Error(`Thiếu ${missing.join(", ")} trong .env (xem .env.example).`);
 }
 
@@ -45,7 +54,26 @@ export function isAdmin(userId: number): boolean {
 }
 
 export function isAllowedGroup(chatId: number): boolean {
-  return chatId === config.groupChatId || (config.groupChatIdTest !== 0 && chatId === config.groupChatIdTest);
+  return (config.groupChatId !== 0 && chatId === config.groupChatId) || (config.groupChatIdTest !== 0 && chatId === config.groupChatIdTest);
+}
+
+/** Người được dùng bot trong chat riêng: ADMINS + BOT_USERS. */
+export function isBotUser(userId: number): boolean {
+  return isAdmin(userId) || config.botUsers.includes(String(userId));
+}
+
+/** Chỗ bot nhận lệnh: chat riêng của ADMINS / BOT_USERS; nhóm chỉ khi có cấu hình GROUP_CHAT_ID (cách cũ). */
+export function isAllowedChat(chat: { id: number; type: string } | undefined, userId: number | undefined): boolean {
+  if (!chat) return false;
+  if (chat.type === "private") return userId !== undefined && isBotUser(userId);
+  return isAllowedGroup(chat.id);
+}
+
+/** Chat nhận thông báo của bot (xem config.notifyChatIds). */
+export function notifyTargets(): number[] {
+  if (config.notifyChatIds.length) return config.notifyChatIds;
+  if (config.groupChatId) return [config.groupChatId];
+  return [...new Set([...config.admins, ...config.botUsers])].map(Number).filter((n) => Number.isFinite(n) && n !== 0);
 }
 
 /**

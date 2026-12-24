@@ -1,12 +1,14 @@
 /**
- * Bot Telegram recap — chỉ nhận lệnh trong GROUP_CHAT_ID (và GROUP_CHAT_ID_TEST nếu có).
+ * Bot Telegram recap — dùng trong CHAT RIÊNG với người có trong ADMINS / BOT_USERS (nhóm GROUP_CHAT_ID chỉ khi có cấu hình — cách cũ).
+ * Người lạ nhắn riêng → bot trả lời id Telegram của họ để admin thêm vào BOT_USERS (src/accessNotice.ts).
  *   🎬 Recap phim (vi) / (en) → gửi link (dòng 1) + yêu cầu thêm (dòng 2+) → hàng đợi recap trên máy bot (recap/recapQueue.ts).
  *   🍪 Cookies FB/YouTube      → admin gửi FILE cookies cho yt-dlp (cookies/siteCookies.ts); recap đang chờ cookies chạy tiếp.
  *   📋 Trạng thái recap        → hàng đợi nút recap, danh sách theo Google Sheet, recap-worker, kho tài khoản Claude.
  *   🔎 Tìm link recap          → gửi link video gốc (1 hoặc nhiều) → link video recap / trạng thái (sổ recap theo Google Sheet).
  */
 import { Markup, Telegraf, type Context } from "telegraf";
-import { isAdmin, isAllowedGroup } from "./config";
+import { isAdmin, isAllowedChat } from "./config";
+import { accessGuard, recapBotDenyReason } from "./accessNotice";
 import { COOKIE_SITES, SITE_LABEL, cookieStatus, describeExpiry, saveUploadedCookies } from "./cookies/siteCookies";
 import { enqueueRecap, recapQueueSnapshot, recapWaitingCookies, resumeRecapAfterCookies, type RecapLang } from "./recap/recapQueue";
 import { brokerConfig, brokerStatus, getLocalClaudeBroker } from "./claude/broker";
@@ -26,7 +28,7 @@ type Mode = { kind: "recap"; lang: RecapLang } | { kind: "cookies" } | { kind: "
 const waiting = new Map<number, Mode>();
 
 async function handleCookiesUpload(ctx: Context, userId: number, fileId: string, fileSize: number | undefined, messageId: number): Promise<void> {
-  // Xoá tin chứa file khỏi nhóm trước (cookies = mật khẩu).
+  // Xoá tin chứa file khỏi chat trước (cookies = mật khẩu).
   if (ctx.chat) await ctx.telegram.deleteMessage(ctx.chat.id, messageId).catch(() => {});
   if (!isAdmin(userId)) {
     await ctx.reply("Chỉ admin được cập nhật cookies.");
@@ -45,7 +47,7 @@ async function handleCookiesUpload(ctx: Context, userId: number, fileId: string,
     await ctx.reply(
       [
         ...saved.map((s) => `✅ Cookies ${SITE_LABEL[s.site]}: ${s.count} cookie, ${describeExpiry(s.expiresAt)}.${pending[s.site] ? ` Chạy lại ${pending[s.site]} recap đang chờ.` : ""}`),
-        "(Đã xoá tin chứa file khỏi nhóm.)",
+        "(Đã xoá tin chứa file khỏi chat.)",
       ].join("\n"),
     );
   } catch (err) {
@@ -112,8 +114,11 @@ export async function statusText(dist: CoordinatorState | null): Promise<string>
 }
 
 export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState | null): void {
+  // Người / nhóm không có quyền → trả lời lý do kèm id (chat riêng luôn trả lời, nhóm lạ chỉ khi gõ lệnh).
+  bot.use(accessGuard((ctx) => isAllowedChat(ctx.chat, ctx.from?.id), recapBotDenyReason));
+
   bot.start(async (ctx) => {
-    if (!ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     await ctx.reply("Bot recap phim FilmFever — chọn chức năng:", mainMenu);
   });
 
@@ -122,7 +127,7 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
     [RECAP_EN_BUTTON, "en", "tiếng Anh, đọc giọng Christopher"],
   ] as const) {
     bot.hears(label, async (ctx) => {
-      if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+      if (!ctx.from || !ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
       waiting.set(ctx.from.id, { kind: "recap", lang });
       await ctx.reply(
         `${ctx.from.first_name ?? "Bạn"}, gửi LINK phim (Facebook reel, YouTube, TikTok…) ở dòng 1; dòng 2 (tuỳ chọn) là yêu cầu thêm, vd "dưới 3 phút", "nhạc giục giã hơn". Bot tải video, lấy lời thoại, viết kịch bản ${desc}, ghép nhạc nền, dựng video dọc 9:16 rồi gửi link (thường 15–40 phút).`,
@@ -132,7 +137,7 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
   }
 
   bot.hears(COOKIES_BUTTON, async (ctx) => {
-    if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.from || !ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     if (!isAdmin(ctx.from.id)) {
       await ctx.reply("Chỉ admin được cập nhật cookies.", mainMenu);
       return;
@@ -152,12 +157,12 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
   });
 
   bot.hears(STATUS_BUTTON, async (ctx) => {
-    if (!ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     await ctx.reply(await statusText(getDist()), mainMenu);
   });
 
   bot.hears(LOOKUP_BUTTON, async (ctx) => {
-    if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.from || !ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     if (!getDist()?.recap) {
       await ctx.reply("Bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL / DIST_TOKEN) — không có sổ để tra.", mainMenu);
       return;
@@ -170,20 +175,20 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
   });
 
   bot.on("document", async (ctx) => {
-    if (!ctx.from || !ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.from || !ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     if (waiting.get(ctx.from.id)?.kind !== "cookies") return;
     await handleCookiesUpload(ctx, ctx.from.id, ctx.message.document.file_id, ctx.message.document.file_size, ctx.message.message_id);
   });
 
   bot.on("text", async (ctx) => {
-    if (!ctx.chat || !isAllowedGroup(ctx.chat.id)) return;
+    if (!ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
     const text = ctx.message.text;
     if (BUTTONS.includes(text) || text.startsWith("/")) return;
     const mode = waiting.get(ctx.from.id);
     if (!mode) return;
     const replyOpts = { reply_parameters: { message_id: ctx.message.message_id } };
     if (mode.kind === "cookies") {
-      // Không nhận cookies dán dạng text (lộ trong lịch sử nhóm) — xoá tin, nhắc gửi file.
+      // Không nhận cookies dán dạng text (lộ trong lịch sử chat) — xoá tin, nhắc gửi file.
       await ctx.deleteMessage(ctx.message.message_id).catch(() => {});
       await ctx.reply(`"${COOKIES_BUTTON}": gửi FILE cookies (📎), không dán text. Bấm nút khác để thoát.`);
       return;

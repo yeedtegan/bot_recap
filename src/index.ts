@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { Telegraf } from "telegraf";
-import { config, ensureUserBinOnPath, requireBotConfig } from "./config";
+import { config, ensureUserBinOnPath, notifyTargets, requireBotConfig } from "./config";
 import { registerHandlers } from "./bot";
 import { startCookieExpiryMonitor } from "./cookies/siteCookies";
 import { startCoordinator, type CoordinatorState } from "./dist/coordinator";
@@ -21,12 +21,18 @@ async function main(): Promise<void> {
   bot.catch((err) => console.error("[bot] lỗi xử lý tin nhắn:", err));
 
   startFileServer();
-  // Recap theo Google Sheet: link video recap gửi vào nhóm chính.
-  setRecapSheetNotifier((text) => bot.telegram.sendMessage(config.groupChatId, text));
+  // Thông báo (link recap theo Google Sheet, lỗi, máy tải bị chặn…) → chat riêng của ADMINS / BOT_USERS (hoặc NOTIFY_CHAT_IDS / nhóm).
+  const targets = notifyTargets();
+  if (!targets.length) console.warn("[bot] không có chat nhận thông báo — đặt ADMINS / BOT_USERS hoặc NOTIFY_CHAT_IDS.");
+  setRecapSheetNotifier(async (text) => {
+    const r = await Promise.allSettled(targets.map((id) => bot.telegram.sendMessage(id, text)));
+    r.forEach((x, i) => x.status === "rejected" && console.warn(`[bot] không gửi được thông báo tới ${targets[i]} (người đó đã nhắn /start cho bot chưa?):`, x.reason instanceof Error ? x.reason.message : x.reason));
+    if (r.length && r.every((x) => x.status === "rejected")) throw (r[0] as PromiseRejectedResult).reason;
+  });
   dist = await startCoordinator();
   initRecapQueue(bot.telegram);
-  // Cookies Facebook / YouTube: báo nhóm khi sắp / đã hết hạn theo ngày trong file (lúc khởi động + mỗi 6 giờ).
-  startCookieExpiryMonitor(bot.telegram, config.groupChatId);
+  // Cookies Facebook / YouTube: báo khi sắp / đã hết hạn theo ngày trong file (lúc khởi động + mỗi 6 giờ).
+  startCookieExpiryMonitor(bot.telegram, targets);
 
   const stop = async (signal: string) => {
     console.log(`[bot] nhận ${signal} — dừng.`);
