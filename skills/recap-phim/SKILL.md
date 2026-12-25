@@ -79,6 +79,11 @@ node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<t
   Không vào được (cổng 8000 bị tường lửa chặn): dùng đường hầm
   `ssh -f -N -L 18000:127.0.0.1:8000 207.148.72.198` rồi `TTS_URL=http://127.0.0.1:18000`;
   xong thì `pkill -f "18000:127.0.0.1:8000"`. Không tự sửa tường lửa máy chủ.
+- CHỈ đọc giọng qua lệnh dựng (`build.cjs`) gọi máy chủ 8000 có sẵn. Máy chậm cũng KHÔNG được:
+  - tự bật thêm máy chủ TTS (`uvicorn api_server…` cổng 8002, 8003…, kể cả trong `/root/AI/VieNeu-TTS`), hay sửa code VieNeu-TTS;
+  - tự viết script gọi TTS song song / vòng lặp chạy nền (`tts.py`, `loop*.sh`, `setsid`, `nohup`, `disown`).
+  Máy chủ dùng chung: bật thêm chỉ tranh CPU / RAM của máy chủ chính làm mọi máy recap chậm hơn, và tiến trình chạy nền còn sống
+  mãi sau khi việc xong / bị huỷ. Chậm thì chỉ đợi và chạy lại lệnh dựng như trên.
 - Giọng đọc LUÔN là Ngọc Huyền (giọng của kênh). KHÔNG tự đổi sang giọng khác (`TTS_URL=linh`, `edge:…`) khi máy chủ TTS chậm /
   lỗi: đợi và thử lại như trên; quá khoảng 60 phút vẫn không đọc được thì DỪNG, không dựng video, trả lời rõ "máy chủ TTS Ngọc Huyền
   không trả lời" để việc được làm lại sau.
