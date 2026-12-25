@@ -4,13 +4,31 @@
  * nhận việc từ bot — danh sách phim trong Google Sheet).
  * Skill nằm trong repo (skills/<skill>/) — đặt RECAP_VI_SKILL_DIR / RECAP_EN_SKILL_DIR để dùng chỗ khác.
  */
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runClaude, withClaudeCliAccount, type CliTools } from "../claude/cli";
+import { liveTurns, runClaude, withClaudeCliAccount, type CliTools } from "../claude/cli";
 
 export const RECAP_OUTPUT_NAME = "recap.mp4";
+
+/**
+ * File mp4 đọc được trọn (ffprobe ra thời lượng > 0). File đang ghi dở / bị cắt (thiếu "moov atom") → false.
+ * Máy không có ffprobe → coi là được (không chặn).
+ */
+export function mp4Complete(file: string): boolean {
+  try {
+    const out = execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], {
+      encoding: "utf-8",
+      timeout: 60_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return Number(out.trim()) > 0;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
 export type RecapLang = "vi" | "en";
 export const RECAP_LANG_INFO: Record<RecapLang, { skill: string; env: string; label: string; language: string; voice: string }> = {
   vi: { skill: "recap-phim", env: "RECAP_VI_SKILL_DIR", label: "Recap phim (vi)", language: "TIẾNG VIỆT", voice: "Ngọc Huyền" },
@@ -100,8 +118,8 @@ export interface RecapRunResult {
 }
 
 /**
- * Chạy 1 lần recap trong `workDir` (tạo nếu chưa có). Đã có <workDir>/recap.mp4 (chạy lại sau khi restart) → trả luôn, không
- * gọi Claude. Không ra video → RecapNoOutputError. Lỗi Claude CLI (hết lượt mọi tài khoản…) ném nguyên lỗi của claudeCli.
+ * Chạy 1 lần recap trong `workDir` (tạo nếu chưa có). Đã có <workDir>/recap.mp4 TRỌN VẸN và không còn lượt Claude nào đang chạy
+ * (chạy lại sau khi restart) → trả luôn, không gọi Claude. Còn lượt đang chạy (vd đang dựng, recap.mp4 ghi dở) → đợi lượt đó xong. Không ra video → RecapNoOutputError. Lỗi Claude CLI (hết lượt mọi tài khoản…) ném nguyên lỗi của claudeCli.
  * `turnPrefix`: đổi khi chạy lại cùng thư mục (vd sau khi thay cookies) để không dùng lại lượt Claude cũ.
  */
 export async function runRecap(
@@ -110,8 +128,13 @@ export async function runRecap(
 ): Promise<RecapRunResult> {
   const out = path.join(opts.workDir, RECAP_OUTPUT_NAME);
   await fs.promises.mkdir(opts.workDir, { recursive: true });
-  const hasVideo = () => fs.existsSync(out) && fs.statSync(out).size > 0;
-  if (hasVideo()) return { video: out, answer: "", minutes: 0 };
+  const hasVideo = () => fs.existsSync(out) && fs.statSync(out).size > 0 && mp4Complete(out);
+  // Restart worker khi lượt Claude (tách tiến trình) đang dựng video: recap.mp4 có thể đang ghi dở → không nộp, đợi lượt chạy xong.
+  if (liveTurns(opts.workDir).length === 0) {
+    if (hasVideo()) return { video: out, answer: "", minutes: 0 };
+    // File hỏng / ghi dở mà không còn ai ghi tiếp → bỏ, để kiểm tra lại sau lượt Claude.
+    if (fs.existsSync(out)) await fs.promises.rm(out, { force: true });
+  }
   const skill = recapSkillDir(req.lang);
   if (!fs.existsSync(path.join(skill, "SKILL.md"))) {
     const info = RECAP_LANG_INFO[req.lang];

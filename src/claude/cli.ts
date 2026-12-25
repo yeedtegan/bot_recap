@@ -72,6 +72,28 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Lượt Claude còn đang chạy trong `cwd` (file .turns/<lượt>.pid còn sống, chưa có .code) — vd lượt tách tiến trình chạy tiếp sau khi
+ * restart worker. Trả danh sách mã lượt.
+ */
+export function liveTurns(cwd: string): string[] {
+  const dir = path.join(cwd, ".turns");
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".pid"));
+  } catch {
+    return [];
+  }
+  return files
+    .map((f) => f.slice(0, -4))
+    .filter((id) => {
+      const p = turnPaths(cwd, id);
+      if (fs.existsSync(p.code)) return false;
+      const ids = readPids(p.pid);
+      return ids !== null && pidAlive(ids.pid);
+    });
+}
+
 /** File .pid: "<pid subshell chạy claude> <nhóm tiến trình>". */
 function readPids(file: string): { pid: number; pgid: number } | null {
   try {
