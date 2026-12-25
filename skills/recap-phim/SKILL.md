@@ -73,12 +73,17 @@ node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<t
 
 - Giọng: mặc định máy chủ TTS `http://207.148.72.198:8000/tts` (POST `{"text","voice":"Ngọc Huyền"}` →
   wav), khoảng 2–8 giây mỗi lượt. Kịch bản dài thì chạy nền (`run_in_background`), ~5–10 phút.
-  Kiểm tra trước: `curl -s -m 30 -X POST http://207.148.72.198:8000/tts -H "Content-Type: application/json" -d '{"text":"Thử.","voice":"Ngọc Huyền"}' -o /dev/null -w "%{http_code}\n"`.
+  Kiểm tra trước: `curl -s -m 300 -X POST http://207.148.72.198:8000/tts -H "Content-Type: application/json" -d '{"text":"Thử.","voice":"Ngọc Huyền"}' -o /dev/null -w "%{http_code}\n"`.
+  Máy chủ dùng chung cho nhiều máy recap nên lúc đông có thể chậm (vài phút mới trả, hoặc hết giờ): đó là BẬN, không phải hỏng —
+  đợi rồi thử lại (cách 2–3 phút một lần, tối đa khoảng 60 phút), lệnh dựng chạy lại sẽ dùng lại các đoạn đã đọc xong.
   Không vào được (cổng 8000 bị tường lửa chặn): dùng đường hầm
   `ssh -f -N -L 18000:127.0.0.1:8000 207.148.72.198` rồi `TTS_URL=http://127.0.0.1:18000`;
   xong thì `pkill -f "18000:127.0.0.1:8000"`. Không tự sửa tường lửa máy chủ.
-- Dự phòng: `TTS_URL=linh` (giọng Linh của macOS, máy, kém tự nhiên hơn; trên Linux tự dùng giọng Microsoft
-  `vi-VN-HoaiMyNeural` qua edge-tts). Báo người dùng khi dùng.
+- Giọng đọc LUÔN là Ngọc Huyền (giọng của kênh). KHÔNG tự đổi sang giọng khác (`TTS_URL=linh`, `edge:…`) khi máy chủ TTS chậm /
+  lỗi: đợi và thử lại như trên; quá khoảng 60 phút vẫn không đọc được thì DỪNG, không dựng video, trả lời rõ "máy chủ TTS Ngọc Huyền
+  không trả lời" để việc được làm lại sau.
+- `TTS_URL=linh` (giọng Linh của macOS; trên Linux là giọng Microsoft `vi-VN-HoaiMyNeural` qua edge-tts) chỉ dùng khi người dùng
+  yêu cầu rõ giọng đó.
 - Tuỳ chỉnh: `TTS_SPEED` (1.15), `MUSIC_VOLUME` (hệ số thêm, mặc định 1: 1.4 to hơn / 0.7 nhỏ hơn — nhạc đã tự cân về `MUSIC_LUFS` -33), `SOURCE_VOLUME` (mặc định 0: bỏ hẳn tiếng gốc, vì lời thoại gốc lẫn với lời dẫn; chỉ đặt 0.05–0.1 khi người dùng muốn nghe tiếng nền phim),
   `--music none|file.mp3`, `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
   `--delogo x,y,w,h[;…]` (xoá logo), `--only N` để dựng lại một đoạn.

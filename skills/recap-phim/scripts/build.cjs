@@ -160,8 +160,10 @@ function ttsServer(id, s, voice) {
 				if (fs.statSync(out).size > 1000) return out;
 				throw new Error('empty audio');
 			} catch (e) {
-				if (attempt >= 3) throw new Error(`TTS failed for segment ${id}: ${e.message}`);
-				execFileSync('sleep', [String(attempt * 5)]);
+				// Máy chủ TTS dùng chung, lúc đông trả chậm / hết giờ → thử lại lâu hơn (≈ 6 lần, nghỉ tăng dần tới 60 s).
+				const tries = EDGE_VOICE ? 3 : 6;
+				if (attempt >= tries) throw new Error(`TTS failed for segment ${id}: ${e.message}`);
+				execFileSync('sleep', [String(Math.min(60, attempt * (EDGE_VOICE ? 5 : 15)))]);
 			}
 		}
 	});
