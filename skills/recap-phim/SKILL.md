@@ -53,6 +53,8 @@ Không có phụ đề in sẵn: chỉ dựa vào khung hình (xem nhiều ảnh
 
 Đọc `references/viet-kich-ban.md` rồi viết `<workdir>/script.json`: tự xác định tên phim + số tập, ngôi kể (thứ nhất / thứ ba), tự chọn độ dài recap
 (số đoạn theo độ dài), có bộ câu nhận diện FilmFever (mở đầu / giữa / kết — references). Chỉ kể điều có trong phim.
+Làm **short 90 giây** (yêu cầu "short 90s" / cắt video dài thành chuỗi short): đọc thêm `references/short-90s.md` — độ dài,
+câu chào / câu kết và cấu trúc 5 phần theo file đó, KHÔNG có câu giữa video.
 Hình phải khớp lời: mỗi câu kể 1 cảnh (`src` dạng mảng khi đoạn có nhiều cảnh), rồi soát bằng `scenes.cjs` TRƯỚC khi dựng
 (mục "Chọn cảnh" trong references):
 ```bash

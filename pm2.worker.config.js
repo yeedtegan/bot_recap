@@ -30,7 +30,7 @@ const WORKER_ENV = {
   // HTTP proxy cho API điều phối (tuỳ chọn)
   DIST_WORKER_PROXY: process.env.DIST_WORKER_PROXY || "",
   // (Không còn bot Telegram nhận cookies — video tải qua máy tải của bot điều phối.)
-  // Tối đa 3 giờ / 1 phim
+  // Giới hạn thời gian 1 phim (ms), 0 = không giới hạn
   RECAP_TIMEOUT_MS: process.env.RECAP_TIMEOUT_MS || "0", // 0 = không giới hạn thời gian 1 phim
   // Tuỳ chọn: đường dẫn claude CLI (mặc định tự dò), model, effort
   // CLAUDE_CLI_BIN: "/root/.nvm/versions/node/v22/bin/claude",
