@@ -127,6 +127,11 @@ export interface RecapSheetOptions {
   retryFailedOnStart?: "default" | "all" | "off";
   /** Mã việc mà worker đang giữ nhưng đứng đợi cookies (worker báo qua heartbeat) — có máy tải thì rút lại. */
   waitingCookies?: () => Iterable<string>;
+  /**
+   * Bộ điều phối khác (recap dài ↔ chuỗi short) còn cần video gốc của link này (khoá `key`)? Máy tải gộp cùng 1 link thành 1 file
+   * → bên xong trước KHÔNG xoá, để bên còn lại xoá khi xong.
+   */
+  sourceInUse?: (key: string) => boolean;
 }
 
 /** Tin nhắn kết quả: "🎬 Phim <tên> phần <k>: <link>" (phim 1 link: "🎬 Phim <tên>: <link>"). */
@@ -203,27 +208,27 @@ export function notifyGroup(text: string): Promise<unknown> {
 
 export class RecapSheetDispatcher {
   readonly hooks: CoordinatorHooks;
-  private readonly store: TaskStore;
+  protected readonly store: TaskStore;
   private readonly statePath: string;
   private readonly batch: number;
   private readonly idleMs: number;
-  private readonly lang: RecapLang;
-  private readonly now: () => number;
-  private readonly log: (m: string) => void;
-  private state: StateFile;
+  protected readonly lang: RecapLang;
+  protected readonly now: () => number;
+  protected readonly log: (m: string) => void;
+  protected state: StateFile;
   private ticking = false;
   /** Lần đồng bộ sổ với sheet gần nhất (trong bộ nhớ — khởi động lại thì đồng bộ ngay ở lần đọc đầu). */
   private syncedAt = 0;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(private readonly opts: RecapSheetOptions) {
+  constructor(protected readonly opts: RecapSheetOptions) {
     this.store = opts.store;
     this.statePath = opts.statePath ?? path.resolve("./storage/recap-sheet/state.json");
     this.batch = Math.max(1, opts.batch ?? 10);
     this.idleMs = Math.max(60_000, opts.idleMs ?? 10 * 60_000);
     this.lang = opts.lang ?? "vi";
     this.now = opts.now ?? Date.now;
-    this.log = opts.log ?? ((m) => console.log(`[recap-sheet] ${m}`));
+    this.log = opts.log ?? ((m) => console.log(`[${this.logName()}] ${m}`));
     this.state = this.load();
     this.hooks = {
       acceptResult: (task, _entryId, tmp, meta) => this.acceptResult(task, tmp, meta),
@@ -234,7 +239,47 @@ export class RecapSheetDispatcher {
 
   /** Việc recap luôn "còn sống" (không bị sweepOrphanTasks xoá — không có job nào trong bot theo dõi). */
   isTaskLive(taskId: string): boolean {
-    return this.store.get(taskId)?.kind === RECAP_KIND;
+    const kind = this.store.get(taskId)?.kind;
+    return kind !== undefined && this.ownsKind(kind);
+  }
+
+  /** Loại việc của bộ điều phối này (lớp con — vd chuỗi short — có loại riêng). */
+  /** Còn cần video gốc của link `key` (link đang trong hàng, chưa xong / lỗi hẳn) — cho `sourceInUse` của bộ điều phối kia. */
+  needsSource(key: string): boolean {
+    return this.state.items[key]?.status === "queued";
+  }
+
+  /** Thứ tự lấy link mới từ sheet (mặc định từ trên xuống). */
+  protected sheetOrder(parts: SheetPart[]): SheetPart[] {
+    return parts;
+  }
+
+  protected kinds(): readonly string[] {
+    return [RECAP_KIND];
+  }
+
+  ownsKind(kind: string): boolean {
+    return this.kinds().includes(kind);
+  }
+
+  /** Mã việc của 1 link (lớp con dùng tiền tố riêng — không trùng việc recap dài của cùng link). */
+  protected itemTaskId(key: string): string {
+    return recapTaskId(key);
+  }
+
+  /** Tên trong log. */
+  protected logName(): string {
+    return "recap-sheet";
+  }
+
+  /** Mục "đã xếp" mà mất việc trong hàng đợi (bot điều phối khởi động lại / xoá việc) → xếp lại. */
+  protected lostTask(it: RecapItem): boolean {
+    return !this.liveTask(it.taskId);
+  }
+
+  /** Số việc của bộ điều phối này đang chờ worker nhận. */
+  protected pendingCount(): number {
+    return this.store.list({ status: "pending" }).filter((t) => this.ownsKind(t.kind)).length;
   }
 
   items(): RecapItem[] {
@@ -293,16 +338,16 @@ export class RecapSheetDispatcher {
         });
         if (synced) this.syncRows(synced);
       }
-      const pending = this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
+      const pending = this.pendingCount();
       if (this.opts.fetcher) {
         await this.reroute();
         await this.pumpFetches();
         // Còn link chưa gửi máy tải / đã đủ video chờ sẵn cho các luồng → chưa đọc lô mới.
         const queued = this.items().filter((it) => it.status === "queued");
         if (queued.some((it) => it.fetch?.status === "idle")) return 0;
-        if (this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length + queued.filter((it) => it.fetch?.status === "waiting").length >= this.lanes()) return 0;
+        if (this.pendingCount() + queued.filter((it) => it.fetch?.status === "waiting").length >= this.lanes()) return 0;
       } else if (pending > 0) return 0;
-      const lost = this.items().filter((it) => it.status === "queued" && !this.liveTask(it.taskId) && it.fetch?.status !== "idle" && it.fetch?.status !== "waiting");
+      const lost = this.items().filter((it) => it.status === "queued" && this.lostTask(it) && it.fetch?.status !== "idle" && it.fetch?.status !== "waiting");
       if (lost.length) {
         for (const it of lost) delete it.fetch; // máy tải hỏi lại (còn file thì xong ngay)
         await this.enqueue(lost.slice(0, this.batch));
@@ -322,13 +367,13 @@ export class RecapSheetDispatcher {
         this.log(`đọc sheet lỗi (thử lại sau ${Math.round(this.idleMs / 60_000)} phút): ${err instanceof Error ? err.message : err}`);
         return 0;
       }
-      const fresh = parts.filter((p) => !this.state.items[p.key]);
+      const fresh = this.sheetOrder(parts).filter((p) => !this.state.items[p.key]);
       const take = fresh.slice(0, this.batch);
       this.state.lastReadAt = t;
       this.state.lastReadNew = take.length > 0;
       if (take.length) {
         await this.enqueue(
-          take.map((p) => ({ ...p, taskId: recapTaskId(p.key), status: "queued" as const, queuedAt: t, updatedAt: t })),
+          take.map((p) => ({ ...p, taskId: this.itemTaskId(p.key), status: "queued" as const, queuedAt: t, updatedAt: t })),
           parts,
         );
         this.log(`đọc sheet: ${parts.length} link, ${fresh.length} link mới → xếp ${take.length} việc recap (${take.map((p) => `dòng ${p.row}`).join(", ")}).`);
@@ -368,7 +413,7 @@ export class RecapSheetDispatcher {
     return changed;
   }
 
-  private liveTask(taskId: string): boolean {
+  protected liveTask(taskId: string): boolean {
     const st = this.store.get(taskId)?.status;
     return st === "pending" || st === "leased" || st === "done";
   }
@@ -443,7 +488,7 @@ export class RecapSheetDispatcher {
       await this.onFetchState(it, job);
     }
     // Chờ sẵn = video máy tải đang tải + việc recap đã giao mà chưa worker nào nhận.
-    let buffered = queued().filter((it) => it.fetch!.status === "waiting").length + this.store.list({ status: "pending" }).filter((t) => t.kind === RECAP_KIND).length;
+    let buffered = queued().filter((it) => it.fetch!.status === "waiting").length + this.pendingCount();
     const idle = queued()
       .filter((it) => it.fetch!.status === "idle" && (it.fetch!.retryAt ?? 0) <= this.now())
       .sort((a, b) => a.queuedAt - b.queuedAt || a.row - b.row);
@@ -511,13 +556,17 @@ export class RecapSheetDispatcher {
   }
 
   /** Báo máy tải xoá video gốc (đã có video recap / việc lỗi hẳn). Lỗi chỉ log. */
-  private async removeSource(it: RecapItem): Promise<void> {
+  protected async removeSource(it: RecapItem): Promise<void> {
     if (!this.opts.fetcher || !it.fetch?.id) return;
+    if (this.opts.sourceInUse?.(it.key)) {
+      this.log(`giữ video gốc ${it.fetch.id} ở máy tải (bên recap khác còn dùng link dòng ${it.row})`);
+      return;
+    }
     await this.opts.fetcher.remove(it.fetch.id, it.fetch.server).catch((err) => this.log(`không báo được máy tải xoá ${it.fetch!.id}: ${err instanceof Error ? err.message : err}`));
   }
 
   /** Thêm việc recap vào hàng đợi worker (kèm video gốc nếu máy tải đã có). */
-  private async dispatch(items: RecapItem[]): Promise<void> {
+  protected async dispatch(items: RecapItem[]): Promise<void> {
     if (!items.length) return;
     const tasks = items.map((it) => {
       const payload: RecapTaskPayload = { link: it.link, lang: this.lang, extra: "", hints: recapHints(it) };
@@ -542,12 +591,12 @@ export class RecapSheetDispatcher {
     this.save();
   }
 
-  private itemOf(task: DistTask): RecapItem | undefined {
+  protected itemOf(task: DistTask): RecapItem | undefined {
     const key = (task.meta as { key?: unknown } | null)?.key;
     return typeof key === "string" ? this.state.items[key] : undefined;
   }
 
-  private async acceptResult(task: DistTask, tmp: string, meta: ResultMeta): Promise<void> {
+  protected async acceptResult(task: DistTask, tmp: string, meta: ResultMeta): Promise<void> {
     const item = this.itemOf(task);
     if (!item) throw new Error(`việc recap ${task.taskId} không có trong sổ`);
     if (meta.bytes < 100_000) throw new Error(`video recap quá nhỏ (${meta.bytes} byte)`);
@@ -562,7 +611,7 @@ export class RecapSheetDispatcher {
     this.save();
   }
 
-  private async onComplete(task: DistTask): Promise<void> {
+  protected async onComplete(task: DistTask): Promise<void> {
     const item = this.itemOf(task);
     if (!item || !item.url) return;
     item.status = "done";
@@ -576,7 +625,7 @@ export class RecapSheetDispatcher {
     }
   }
 
-  private async onFail(task: DistTask, kind: FailKind, error: string): Promise<void> {
+  protected async onFail(task: DistTask, kind: FailKind, error: string): Promise<void> {
     const item = this.itemOf(task);
     if (!item) return;
     const st = this.store.get(task.taskId)?.status;
@@ -597,7 +646,7 @@ export class RecapSheetDispatcher {
     await this.failItem(item, `${kind}: ${error.split("\n")[0].slice(0, 500)}`);
   }
 
-  private async failItem(item: RecapItem, error: string): Promise<void> {
+  protected async failItem(item: RecapItem, error: string): Promise<void> {
     item.status = "failed";
     item.error = error;
     item.updatedAt = this.now();
@@ -606,7 +655,7 @@ export class RecapSheetDispatcher {
     await this.send(`❌ Recap lỗi — phim ${item.title || "(chưa có tên)"}${label ? ` ${label}` : ""} (dòng ${item.row}): ${item.error}\n${item.link}`);
   }
 
-  private async send(text: string): Promise<void> {
+  protected async send(text: string): Promise<void> {
     const fn = this.opts.notify ?? notifier;
     this.log(text.split("\n")[0]);
     if (fn) await fn(text.slice(0, 4000)).catch((err) => this.log(`gửi Telegram lỗi: ${err instanceof Error ? err.message : err}`));
@@ -622,7 +671,7 @@ export class RecapSheetDispatcher {
     return { version: 1, items: {}, lastReadAt: 0, lastReadNew: true };
   }
 
-  private save(): void {
+  protected save(): void {
     fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
     fs.writeFileSync(`${this.statePath}.tmp`, JSON.stringify(this.state, null, 2));
     fs.renameSync(`${this.statePath}.tmp`, this.statePath);

@@ -12,6 +12,9 @@ import { setLocalClaudeBroker } from "../claude/broker";
 import { ClaudeTokenBroker, liveClaudeTokens } from "../claude/brokerServer";
 import { startCoordinatorServer } from "./api";
 import { RecapSheetDispatcher, notifyGroup, recapSheetOptionsFromEnv } from "./recapCoordinator";
+import { ShortSheetDispatcher, shortSheetOptionsFromEnv } from "./shortCoordinator";
+import type { CoordinatorHooks } from "./api";
+import { sourceFetcherFromEnv } from "../fetch/fetchClient";
 import { TaskStore } from "./taskStore";
 import type { WorkerRegistry } from "./workers";
 
@@ -19,6 +22,8 @@ export interface CoordinatorState {
   store: TaskStore;
   workers: WorkerRegistry;
   recap: RecapSheetDispatcher | null;
+  /** Chuỗi short 90 giây theo trang sheet riêng (RECAP_SHORT_TAB) — null khi chưa bật. */
+  short: ShortSheetDispatcher | null;
   claudeBroker: ClaudeTokenBroker;
   port: number;
   close: () => Promise<void>;
@@ -34,21 +39,33 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   const store = await TaskStore.open(path.resolve("./storage/dist/tasks.json"), { leaseMs: 15 * 60_000 });
   const recovered = await store.recoverAfterRestart();
   if (recovered.kept) console.log(`[dist] giữ ${recovered.kept} việc từ lần chạy trước (xoá ${recovered.removed} việc đã kết thúc).`);
+  // 1 máy tải dùng chung cho recap dài và chuỗi short.
+  const fetcher = sourceFetcherFromEnv();
   const opts = recapSheetOptionsFromEnv(store);
+  if (opts) opts.fetcher = fetcher;
+  const shortOpts = shortSheetOptionsFromEnv(store, fetcher);
   // Số luồng recap đang online (mỗi luồng 1 workerId) = số video máy tải tải trước. Registry có sau khi mở API.
   let registry: WorkerRegistry | null = null;
-  const recap = opts
-    ? new RecapSheetDispatcher({
-        ...opts,
-        lanes: () => registry?.list().filter((w) => w.health === "online").length ?? 1,
-        // Worker báo đang đứng đợi cookies → có máy tải thì bot rút việc lại, tải qua máy tải.
-        waitingCookies: () => (registry?.list() ?? []).filter((w) => w.task?.phase === "waiting_cookies" && w.task.taskId).map((w) => w.task!.taskId!),
-      })
-    : null;
-  const hooks = recap?.hooks ?? {
-    acceptResult: async () => {
-      throw new Error("bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL)");
+  const live = {
+    lanes: () => registry?.list().filter((w) => w.health === "online").length ?? 1,
+    // Worker báo đang đứng đợi cookies → có máy tải thì bot rút việc lại, tải qua máy tải.
+    waitingCookies: () => (registry?.list() ?? []).filter((w) => w.task?.phase === "waiting_cookies" && w.task.taskId).map((w) => w.task!.taskId!),
+  };
+  // Cùng 1 link ở cả hai bên → máy tải chỉ có 1 file: bên xong trước để bên kia xoá.
+  let recap: RecapSheetDispatcher | null = null;
+  let short: ShortSheetDispatcher | null = null;
+  recap = opts ? new RecapSheetDispatcher({ ...opts, ...live, sourceInUse: (key) => short?.needsSource(key) ?? false }) : null;
+  short = shortOpts ? new ShortSheetDispatcher({ ...shortOpts, ...live, sourceInUse: (key) => recap?.needsSource(key) ?? false }) : null;
+  // Kết quả / xong / lỗi → đúng bộ điều phối theo loại việc.
+  const pick = (kind: string) => (short?.ownsKind(kind) ? short : recap);
+  const hooks: CoordinatorHooks = {
+    acceptResult: async (task, entryId, tmp, meta) => {
+      const d = pick(task.kind);
+      if (!d) throw new Error("bot chưa bật recap theo Google Sheet (RECAP_SHEET_URL / RECAP_SHORT_TAB)");
+      return d.hooks.acceptResult(task, entryId, tmp, meta);
     },
+    onComplete: (task, workerId) => pick(task.kind)?.hooks.onComplete?.(task, workerId),
+    onFail: (task, kind, error) => pick(task.kind)?.hooks.onFail?.(task, kind, error),
   };
   const claudeBroker = new ClaudeTokenBroker({
     tokens: () => liveClaudeTokens(),
@@ -79,14 +96,20 @@ export async function startCoordinator(): Promise<CoordinatorState | null> {
   } else {
     console.log("[dist] Chưa đặt RECAP_SHEET_URL — không đọc Google Sheet.");
   }
+  if (short) {
+    short.start();
+    console.log(`[dist] chuỗi short 90 giây theo Google Sheet: bật (trang "${shortOpts!.tab}", lô ${shortOpts!.batch ?? 1}) — skill recap-short, 2 bước: dàn ý → từng short.`);
+  }
   return {
     store,
     workers: server.workers,
     recap,
+    short,
     claudeBroker,
     port: server.port,
     close: async () => {
       recap?.stop();
+      short?.stop();
       setLocalClaudeBroker(null);
       await server.close();
       await store.flush();

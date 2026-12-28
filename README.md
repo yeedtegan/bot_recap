@@ -31,6 +31,24 @@ vẫn đúng sau tối đa 30 phút. Bot nhận diện link theo video nên đ�
 link đó được recap lại (theo thứ tự trên sheet, theo lô). Mặc định không chạy lại link có video gốc đã bị xoá / riêng tư
 (`unavailable`); `RECAP_RETRY_FAILED=all` để chạy lại cả loại đó, `RECAP_RETRY_FAILED=off` để giữ nguyên lỗi.
 
+- **Chuỗi short 90 giây theo Google Sheet** (`RECAP_SHORT_TAB` — tên trang, được trùng trang recap dài
+  `film recap`: sổ riêng nên mọi link được làm chuỗi short lần lượt TỪ CUỐI danh sách lên (trong 1 phim vẫn phần 1 → phần cuối),
+  độc lập với recap dài; cùng 1 link thì máy tải chỉ
+  giữ 1 file, bên xong trước để bên kia xoá. Sai tên trang → báo lỗi, không đọc nhầm trang đầu của file; skill
+  `skills/recap-short`, không đụng skill recap dài). Mỗi link (video dài) làm 2 bước:
+  1. Việc `recap-short-outline`: worker kéo cả video, đọc lời thoại, nộp `outline.json` — dàn ý chia video thành N short theo
+     mạch truyện (mỗi short ≈ 8–15 phút phim), ngôi kể + nhân vật chung. Bot gửi `📝 Dàn ý <phim>: N short — …`.
+  2. N việc `recap-short`: mỗi việc 1 đoạn `[start, end]` + bối cảnh từ dàn ý (vị trí trong chuỗi → câu chào / câu kết). Worker chỉ
+     cắt đúng đoạn đó từ máy tải (ffmpeg đọc qua HTTP Range, không kéo cả video) rồi làm short → bot gửi `🎬 Short <phim> k/N: <link>`,
+     hết chuỗi gửi `✅ Xong chuỗi short …`. Video gốc giữ ở máy tải tới khi mọi short xong / lỗi hẳn.
+  - Sổ riêng `storage/recap-short/state.json`; mỗi lần đọc lấy `RECAP_SHORT_BATCH` link (mặc định 1). Sheet khác: `RECAP_SHORT_SHEET_URL`
+    (mặc định `RECAP_SHEET_URL`).
+  - 1 short lỗi hết lượt thử → báo riêng short đó, short khác vẫn làm. Khởi động lại bot điều phối → làm lại các short lỗi (short đã
+    xong giữ nguyên); link lỗi ở bước dàn ý thì lập dàn ý lại.
+  - Worker cần `git pull` (có skill `recap-short`) mới nhận 2 loại việc này; worker chưa cập nhật chỉ nhận recap dài.
+    Tách worker theo loại việc: `RECAP_WORKER_KINDS=recap` (chỉ recap dài) | `short` (chỉ chuỗi short) | `all` (mặc định, cả hai —
+    hai loại xếp chung 1 hàng theo thứ tự vào sheet, nên 1 chuỗi short dài có thể chiếm hết luồng của worker `all`).
+
 ## Upload YouTube (chạy tay trên máy bot điều phối)
 
 `npm run youtube-upload` (`scripts/youtube-upload.ts`):

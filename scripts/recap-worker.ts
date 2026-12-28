@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { ProxyAgent } from "undici";
-import { RecapWorker } from "../src/dist/recapWorker";
+import { RecapWorker, defaultWorkerKinds } from "../src/dist/recapWorker";
 import { isPrivateHost } from "../src/claude/broker";
 import { useWorkerCookieFiles } from "../src/cookies/siteCookies";
 import { ensureUserBinOnPath } from "../src/config";
@@ -24,6 +24,8 @@ import { ensureUserBinOnPath } from "../src/config";
  *   RECAP_WORKER_ID        tên worker (mặc định <hostname>-recap); nhiều luồng thêm đuôi -2, -3...
  *   RECAP_WORKER_DIR       thư mục làm việc (mặc định ./storage/recap-worker) — mỗi việc 1 thư mục con, xoá khi xong
  *   RECAP_WORKER_LANES     số phim recap cùng lúc (mặc định 1; mỗi luồng 1 lượt Claude + tải/dựng video riêng)
+ *   RECAP_WORKER_KINDS     loại việc nhận: recap (chỉ recap phim dài) | short (chỉ chuỗi short 90 giây: dàn ý + từng short,
+ *                           skill recap-short) | all (mặc định: cả hai; máy chưa có skill recap-short thì chỉ recap)
  *   RECAP_VI_SKILL_DIR     thư mục skill recap-phim (mặc định skills/recap-phim trong repo)
  *   (tài khoản Claude: luôn mượn từ kho của bot điều phối recap — CLAUDE_BROKER_URL / CLAUDE_BROKER_TOKEN bị bỏ qua)
  *   RECAP_WORKER_COOKIES_DIR thư mục gốc cookies riêng từng worker (mặc định ~/.config/recap-cookies) → <gốc>/<id worker>/
@@ -50,6 +52,7 @@ async function main(): Promise<void> {
   process.env.CLAUDE_BROKER_TOKEN = token;
   const workerId = (process.env.RECAP_WORKER_ID || `${os.hostname()}-recap`).replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 50);
   const lanes = Math.max(1, Math.min(8, Number(process.env.RECAP_WORKER_LANES ?? 1) || 1));
+  const kinds = defaultWorkerKinds(); // sai RECAP_WORKER_KINDS → ném lỗi, worker dừng ngay
   let version: string | undefined;
   try {
     version = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf-8" }).trim();
@@ -86,6 +89,7 @@ async function main(): Promise<void> {
         workDir,
         dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined,
         version,
+        kinds,
       }),
   );
   let signals = 0;
@@ -102,6 +106,7 @@ async function main(): Promise<void> {
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
   console.log(`[recap-worker ${workerId}] kết nối ${url.origin} (code ${version ?? "?"}) — ${lanes} luồng recap, thư mục ${workDir}`);
+  console.log(`[recap-worker ${workerId}] nhận loại việc: ${kinds.join(", ")}`);
   await Promise.all(workers.map((w) => w.start()));
   console.log(`[recap-worker ${workerId}] đã dừng.`);
 }

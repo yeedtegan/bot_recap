@@ -39,7 +39,9 @@ import type { Dispatcher } from "undici";
 import type { FailKind } from "./taskStore";
 import type { WorkerInfo } from "./workers";
 import { RECAP_KIND, RECAP_PROVIDER, SOURCE_MISSING, type RecapTaskPayload } from "./recapCoordinator";
-import { RecapNoOutputError, recapSkillDir, runRecap, type RecapLang, type RecapRunResult } from "../recap/runRecap";
+import { SHORT_KIND, SHORT_OUTLINE_KIND, type ShortTaskPayload } from "./shortCoordinator";
+import { RecapNoOutputError, mp4Complete, recapSkillDir, runRecap, type RecapLang, type RecapRunResult } from "../recap/runRecap";
+import { recapShortSkillDir, runShortClip, runShortOutline } from "../recap/runShort";
 import { cookieFailureSite, videoUnavailableReason, cookieFilesEnv, cookiesRenewedSince, siteOfLink, type CookieFiles, type CookieSite } from "../cookies/siteCookies";
 
 const execFileAsync = promisify(execFile);
@@ -60,6 +62,14 @@ export interface RecapWorkerOptions {
   log?: (message: string) => void;
   /** Thay lõi recap (test). */
   run?: (payload: RecapTaskPayload, opts: { jobId: string; workDir: string; turnPrefix?: string; env?: Record<string, string> }) => Promise<RecapRunResult>;
+  /** Thay lõi chuỗi short (test): kind = recap-short-outline (→ outline.json) | recap-short (→ recap.mp4). */
+  runShort?: (kind: string, payload: ShortTaskPayload, opts: { jobId: string; workDir: string; turnPrefix?: string; env?: Record<string, string> }) => Promise<RecapRunResult>;
+  /** Thay bước cắt đoạn video gốc từ máy tải (test) — trả đường dẫn file đã cắt, null = máy tải không còn video. */
+  clip?: (src: NonNullable<RecapTaskPayload["source"]>, range: { start: number; end: number }, dest: string) => Promise<string | null>;
+  /**
+   * Loại việc nhận. Mặc định theo RECAP_WORKER_KINDS (xem defaultWorkerKinds).
+   */
+  kinds?: string[];
   /** Kiểm máy: "ok" hoặc "missing:<thiếu gì>" (test). */
   checkReady?: () => Promise<string>;
   /** Cookies FB/YouTube của máy này (mặc định src/cookies/siteCookies.ts với cookieFiles; test thay được). */
@@ -146,7 +156,69 @@ export function parseRecapPayload(v: unknown): RecapTaskPayload {
     s && typeof s === "object" && typeof s.url === "string" && /^https?:\/\//i.test(s.url) && typeof s.token === "string"
       ? { url: s.url, token: s.token, ...(typeof s.info === "string" ? { info: s.info.slice(0, 500) } : {}), ...(typeof s.size === "number" ? { size: s.size } : {}) }
       : undefined;
-  return { link: p.link, lang, extra: typeof p.extra === "string" ? p.extra : "", hints: typeof p.hints === "string" ? p.hints : "", ...(source ? { source } : {}) };
+  const sh = (v as ShortTaskPayload | null)?.short;
+  const short =
+    sh && typeof sh === "object" && Number.isInteger(sh.index) && Number.isInteger(sh.count) && Number.isFinite(sh.start) && Number.isFinite(sh.end) && sh.end > sh.start
+      ? { index: sh.index, count: sh.count, start: sh.start, end: sh.end, context: typeof sh.context === "string" ? sh.context.slice(0, 8000) : "" }
+      : undefined;
+  return {
+    link: p.link, lang, extra: typeof p.extra === "string" ? p.extra : "", hints: typeof p.hints === "string" ? p.hints : "",
+    ...(source ? { source } : {}),
+    ...(short ? { short } : {}),
+  } as ShortTaskPayload;
+}
+
+/**
+ * Loại việc worker nhận, theo RECAP_WORKER_KINDS:
+ * - "recap": chỉ recap phim dài (skill recap-phim);
+ * - "short": chỉ chuỗi short 90 giây (lập dàn ý + từng short, skill recap-short) — máy thiếu skill recap-short → lỗi;
+ * - "all" (mặc định, để trống): cả hai; máy chưa có skill recap-short thì chỉ recap.
+ * Giá trị khác → lỗi (để worker dừng ngay lúc khởi động, không lặng lẽ nhận sai loại việc).
+ */
+export function defaultWorkerKinds(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = env.RECAP_WORKER_KINDS?.trim() ?? "";
+  const mode = raw.toLowerCase() || "all";
+  const skillDir = recapShortSkillDir(env);
+  const hasShort = fs.existsSync(path.join(skillDir, "SKILL.md"));
+  const short = [SHORT_OUTLINE_KIND, SHORT_KIND];
+  if (mode === "recap") return [RECAP_KIND];
+  if (mode === "short") {
+    if (!hasShort) throw new Error(`RECAP_WORKER_KINDS=short nhưng không thấy skill recap-short (${skillDir}) — git pull rồi chạy lại`);
+    return short;
+  }
+  if (mode === "all") return hasShort ? [RECAP_KIND, ...short] : [RECAP_KIND];
+  throw new Error(`RECAP_WORKER_KINDS="${raw}" không hợp lệ — dùng all | recap | short`);
+}
+
+/**
+ * Cắt đoạn [start, end] (giây) của video gốc trên máy tải → `dest` bằng ffmpeg đọc thẳng qua HTTP (Range — chỉ kéo phần cần,
+ * không kéo cả video), không mã hoá lại. Máy tải không còn video (404) → null. Lỗi khác → ném lỗi.
+ */
+export async function clipFromSource(src: NonNullable<RecapTaskPayload["source"]>, range: { start: number; end: number }, dest: string): Promise<string | null> {
+  const part = `${dest}.part.mp4`;
+  await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+  try {
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-v", "error", "-y", "-headers", `Authorization: Bearer ${src.token}\r\n`,
+        "-ss", String(Math.max(0, range.start)), "-i", src.url, "-t", String(range.end - Math.max(0, range.start)),
+        "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", part,
+      ],
+      { timeout: 60 * 60_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+  } catch (err) {
+    await fs.promises.rm(part, { force: true });
+    const text = `${(err as { stderr?: string }).stderr ?? ""} ${err instanceof Error ? err.message : err}`;
+    if (/\b404\b|Not Found/i.test(text)) return null;
+    throw new Error(`cắt đoạn video gốc lỗi: ${text.trim().split("\n").slice(-3).join(" ").slice(0, 400)}`);
+  }
+  if (!mp4Complete(part)) {
+    await fs.promises.rm(part, { force: true });
+    throw new Error("cắt đoạn video gốc lỗi: file ra không đọc được");
+  }
+  await fs.promises.rename(part, dest);
+  return dest;
 }
 
 async function hasCommand(cmd: string, args: string[] = ["--version"]): Promise<boolean> {
@@ -270,7 +342,7 @@ export class RecapWorker {
       if (this.ready !== "ok" && before !== this.ready) this.log(`máy chưa sẵn sàng recap (${this.ready}) — chưa nhận việc.`);
     }
     if (this.ready !== "ok") return "skipped";
-    const res = await this.request("POST", "/dist/lease", { workerId: this.opts.workerId, ...this.identity(), providers: [RECAP_PROVIDER], kinds: [RECAP_KIND] });
+    const res = await this.request("POST", "/dist/lease", { workerId: this.opts.workerId, ...this.identity(), providers: [RECAP_PROVIDER], kinds: this.opts.kinds ?? defaultWorkerKinds() });
     if (res.status === 409) {
       const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (body.error === "duplicate_worker") this.warnDuplicate(body.message);
@@ -339,25 +411,34 @@ export class RecapWorker {
     /** Log tiến trình 1 việc: "[taskId +m:ss] bước". */
     const step = (msg: string) => this.log(`[${task.taskId} +${elapsed(Date.now() - startedAt)}] ${msg}`);
     try {
-      const payload = parseRecapPayload(task.payload);
+      const payload: ShortTaskPayload = parseRecapPayload(task.payload);
+      const isOutline = task.kind === SHORT_OUTLINE_KIND;
+      const clip = task.kind === SHORT_KIND ? payload.short : undefined;
+      const what = isOutline ? "lập dàn ý chuỗi short" : task.kind === SHORT_KIND ? `short ${payload.short?.index ?? "?"}/${payload.short?.count ?? "?"}` : `recap (${payload.lang})`;
       step(
         task.resumed
           ? `🔁 làm tiếp việc dở (worker vừa khởi động lại): ${payload.link}${fs.existsSync(taskDir) ? " — dùng lại thư mục làm việc cũ" : " — không còn thư mục cũ, làm lại từ đầu"}`
-          : `▶️ nhận việc recap (${payload.lang}): ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
+          : `▶️ nhận việc ${what}: ${payload.link}${payload.hints ? ` — ${payload.hints}` : ""}`,
       );
-      const source = payload.source ? await this.fetchSource(payload.source, sourceFile, infoFile, step) : null;
+      // Short: chỉ cắt đúng đoạn của short từ máy tải (không kéo cả video); recap / dàn ý: kéo cả video gốc.
+      const source = !payload.source ? null : clip ? await this.clipSource(payload.source, clip, sourceFile, infoFile, step) : await this.fetchSource(payload.source, sourceFile, infoFile, step);
       // Việc có video tải sẵn mà không kéo được → KHÔNG tự tải (YouTube chặn máy worker): báo lỗi, bot điều phối nhờ máy tải tải lại.
       if (payload.source && !source) throw new Error(`${SOURCE_MISSING} không kéo được video gốc từ máy tải (${payload.source.url})`);
-      const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step, source);
+      const runner =
+        task.kind === SHORT_OUTLINE_KIND || task.kind === SHORT_KIND
+          ? (p: RecapTaskPayload, o: { jobId: string; workDir: string; turnPrefix?: string; env?: Record<string, string> }) =>
+              this.opts.runShort ? this.opts.runShort(task.kind, p as ShortTaskPayload, o) : isOutline ? runShortOutline(p as ShortTaskPayload, o) : runShortClip(p as ShortTaskPayload, o)
+          : undefined;
+      const r = await this.runWithCookies(task.taskId, payload, taskDir, infoFile, step, source, runner);
       if (this.current?.cancelled) throw new CancelledError("bị dừng");
       // Tiêu đề video: download.sh ghi dòng INFO lúc tải (không gọi yt-dlp riêng — bớt 1 lượt gọi YouTube / việc).
       const videoTitle = readVideoTitle(infoFile);
       step(`tiêu đề video: ${videoTitle ?? "(không lấy được)"}`);
       const bytes = (await fs.promises.stat(r.video).catch(() => null))?.size ?? 0;
-      step(`🎬 dựng xong video ${(bytes / 1e6).toFixed(1)} MB${r.costUsd !== undefined ? ` (≈ $${r.costUsd.toFixed(2)} quy đổi, Claude ${r.minutes} phút)` : ""} — nộp cho bot điều phối...`);
+      step(`${isOutline ? "📝 lập xong dàn ý" : "🎬 dựng xong video"} ${(bytes / 1e6).toFixed(isOutline ? 3 : 1)} MB${r.costUsd !== undefined ? ` (≈ $${r.costUsd.toFixed(2)} quy đổi, Claude ${r.minutes} phút)` : ""} — nộp cho bot điều phối...`);
       this.progress("uploading_result");
       const upAt = Date.now();
-      await this.uploadResult(task, r.video, { videoTitle, costUsd: r.costUsd, minutes: r.minutes, answer: r.answer.slice(0, 3000) });
+      await this.uploadResult(task, r.video, { videoTitle, costUsd: r.costUsd, minutes: r.minutes, answer: r.answer.slice(0, 3000) }, isOutline ? "outline" : "recap");
       step(`đã nộp video (${elapsed(Date.now() - upAt)})`);
       const done = await this.requestRetrying("POST", "/dist/complete", { workerId: this.opts.workerId, taskId: task.taskId }, {}, `báo xong ${task.taskId}`);
       const body = (await done.json().catch(() => ({}))) as { result?: string };
@@ -414,6 +495,8 @@ export class RecapWorker {
     step: (msg: string) => void = (m) => this.log(`[${taskId}] ${m}`),
     /** Video gốc đã kéo từ máy tải → skill dùng luôn, không cần cookies. */
     source: string | null = null,
+    /** Lõi chạy (chuỗi short); không có → recap dài (opts.run / runRecap). */
+    runner?: (payload: RecapTaskPayload, o: { jobId: string; workDir: string; turnPrefix?: string; env?: Record<string, string> }) => Promise<RecapRunResult>,
   ): Promise<RecapRunResult> {
     const cookies = this.opts.cookies ?? defaultCookies(this.opts.cookieFiles);
     const site = source ? null : cookies.siteOf(payload.link);
@@ -442,7 +525,7 @@ export class RecapWorker {
           env.RECAP_SOURCE_FILE = source;
           if (payload.source?.info) env.RECAP_SOURCE_INFO = payload.source.info;
         }
-        return await (this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), env });
+        return await (runner ?? this.opts.run ?? ((p, o) => runRecap(p, o)))(payload, { jobId: taskId, workDir: taskDir, ...(round ? { turnPrefix: `r${round}` } : {}), env });
       } catch (err) {
         if (this.current?.cancelled) throw new CancelledError("bị dừng");
         const gone = err instanceof RecapNoOutputError ? videoUnavailableReason(err.answer) : null;
@@ -508,6 +591,45 @@ export class RecapWorker {
       }
     }
     step("không kéo được video gốc → báo bot điều phối nhờ tải lại");
+    return null;
+  }
+
+  /**
+   * Cắt đoạn của short từ video gốc trên máy tải về `dest` (thử 3 lần) + ghi dòng INFO. Đã có file trọn vẹn (worker khởi động lại)
+   * → dùng luôn. Máy tải không còn video → null (việc báo SOURCE_MISSING — bot điều phối nhờ máy tải tải lại).
+   */
+  private async clipSource(
+    src: NonNullable<RecapTaskPayload["source"]>,
+    range: { start: number; end: number },
+    dest: string,
+    infoFile: string,
+    step: (msg: string) => void,
+  ): Promise<string | null> {
+    if (src.info) {
+      await fs.promises.mkdir(path.dirname(infoFile), { recursive: true });
+      await fs.promises.writeFile(infoFile, `${src.info}\n`);
+    }
+    if (fs.existsSync(dest) && mp4Complete(dest)) return dest;
+    this.progress("downloading_source", src.url);
+    const t0 = Date.now();
+    const span = `${elapsed(range.start * 1000)}–${elapsed(range.end * 1000)}`;
+    step(`✂️ cắt đoạn ${span} của video gốc từ máy tải...`);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (this.current?.cancelled) throw new CancelledError("bị dừng");
+      try {
+        const got = await (this.opts.clip ?? clipFromSource)(src, range, dest);
+        if (!got) {
+          step("máy tải không còn video gốc → báo bot điều phối nhờ tải lại");
+          return null;
+        }
+        step(`đã cắt đoạn ${span} (${(((await fs.promises.stat(got).catch(() => null))?.size ?? 0) / 1e6).toFixed(0)} MB, ${elapsed(Date.now() - t0)})`);
+        return got;
+      } catch (err) {
+        step(`cắt đoạn lỗi (lần ${attempt}/3): ${err instanceof Error ? err.message : err}`);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 5000 * attempt));
+      }
+    }
+    step("không cắt được đoạn video gốc → báo bot điều phối nhờ tải lại");
     return null;
   }
 
@@ -591,12 +713,12 @@ export class RecapWorker {
     }
   }
 
-  private async uploadResult(task: LeasedTask, file: string, info: unknown): Promise<void> {
+  private async uploadResult(task: LeasedTask, file: string, info: unknown, entry = "recap"): Promise<void> {
     const data = await fs.promises.readFile(file);
     const infoJson = Buffer.from(JSON.stringify(info ?? null), "utf-8");
     const res = await this.requestRetrying(
       "PUT",
-      `/dist/result/${encodeURIComponent(task.taskId)}/recap`,
+      `/dist/result/${encodeURIComponent(task.taskId)}/${entry}`,
       Buffer.concat([infoJson, data]),
       {
         "X-Worker-Id": this.opts.workerId,

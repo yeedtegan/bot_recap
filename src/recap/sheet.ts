@@ -166,11 +166,27 @@ export function recapHints(part: SheetPart): string {
   return `tên phim "${part.title || "(chưa ghi)"}"; ${pos}${ep}${part.note ? `; ghi chú: ${part.note}` : ""}.`;
 }
 
-/** Tải + đọc trang danh sách phim. */
-export async function fetchRecapSheet(sheetUrl: string, tab: string, fetchImpl: typeof fetch = fetch): Promise<SheetPart[]> {
+/** Tải CSV 1 trang (gviz). */
+async function fetchSheetCsv(sheetUrl: string, tab: string, fetchImpl: typeof fetch): Promise<string> {
   const res = await fetchImpl(sheetCsvUrl(sheetUrl, tab), { signal: AbortSignal.timeout(60_000), redirect: "follow" });
   if (!res.ok) throw new Error(`đọc sheet lỗi HTTP ${res.status} (file phải để "ai có link đều xem được")`);
   const text = await res.text();
   if (/^\s*<(!doctype|html)/i.test(text)) throw new Error("sheet trả về trang HTML (chưa chia sẻ công khai / sai tên trang)");
+  return text;
+}
+
+/**
+ * Tải + đọc trang danh sách phim.
+ * `requireTab`: Google (gviz) gặp tên trang SAI không báo lỗi mà lặng lẽ trả TRANG ĐẦU TIÊN → đọc thêm 1 tên chắc chắn không có;
+ * 2 bản giống nhau = không có trang `tab` → ném lỗi (không đọc nhầm trang khác). Vì vậy trang đó không được là trang đầu tiên.
+ */
+export async function fetchRecapSheet(sheetUrl: string, tab: string, fetchImpl: typeof fetch = fetch, opts: { requireTab?: boolean } = {}): Promise<SheetPart[]> {
+  const text = await fetchSheetCsv(sheetUrl, tab, fetchImpl);
+  if (opts.requireTab) {
+    const first = await fetchSheetCsv(sheetUrl, `__khong_co_trang_${Date.now()}__`, fetchImpl);
+    if (first === text) {
+      throw new Error(`không thấy trang "${tab}" trong sheet (Google trả trang đầu tiên khi sai tên) — kiểm lại tên trang (đúng từng chữ, dấu cách, hoa thường); trang này không được là trang đầu tiên của file`);
+    }
+  }
   return parseRecapSheet(text);
 }
