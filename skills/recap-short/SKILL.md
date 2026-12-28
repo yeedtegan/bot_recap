@@ -69,10 +69,10 @@ ngôi kể, nhân vật, nội dung short này, nút thắt, short trước / sa
    short trước chỉ để nối mạch, không kể lại; không kể trước short sau.
 4. Soát cảnh: `node "$RP/scripts/scenes.cjs" --script <workdir>/script.json --src <clip> --out <workdir>/scenes` → Read từng tấm, sửa
    `src` tới khi khớp lời (mục "Chọn cảnh" trong viet-kich-ban.md).
-5. Dựng (như `$RP/SKILL.md` mục 5) — KHÔNG ghép nhạc nền, không truyền `--music`:
+5. Dựng (như `$RP/SKILL.md` mục 5) — KHÔNG ghép nhạc nền: luôn truyền `--music none`:
    ```bash
    node "$RP/scripts/build.cjs" --script <workdir>/script.json --src <clip> --out <video thành phẩm> \
-     --title "TÊN PHIM|PHẦN <k>" --work <workdir>/build
+     --title "TÊN PHIM|PHẦN <k>" --work <workdir>/build --music none
    ```
 6. Kiểm: độ dài `ffprobe -v error -show_entries format=duration -of csv=p=0 <video>` phải **85–90 giây** (quá 90 → rút lời phần 3 / 4
    rồi dựng lại; dưới 85 → thêm phân tích ở phần 4); `bash "$RP/scripts/sheet.sh" <workdir>/build` + Read sheet.jpg; âm lượng
