@@ -1,5 +1,7 @@
 # Thư viện nhạc nền (`assets/music/`)
 
+**Mặc định KHÔNG ghép nhạc nền** (video chỉ có lời dẫn). Chỉ dùng file này khi người dùng yêu cầu rõ có nhạc.
+
 Chọn **một** bản theo thể loại và không khí CHÍNH của phim, truyền bằng `--music "$SK/assets/music/<file>"`.
 Âm lượng tự cân (MUSIC_LUFS = -33): bài nào cũng nằm cùng một mức dưới giọng đọc, không chỉnh tay theo từng bản.
 

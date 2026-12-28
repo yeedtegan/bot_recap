@@ -3,7 +3,7 @@
  * thêm, tuỳ chọn) → Claude Code CLI làm theo skill:
  *   - vi: recap-phim (~/.claude/skills/recap-phim — RECAP_VI_SKILL_DIR): kịch bản tiếng Việt, giọng Ngọc Huyền.
  *   - en: recap-reel-en (~/.claude/skills/recap-reel-en — RECAP_EN_SKILL_DIR): kịch bản tiếng Anh, giọng Christopher (edge-tts).
- * Tải video, lấy lời thoại, viết kịch bản, đọc lời, nhạc nền, dựng video dọc 9:16 → bot gửi link video + chi phí quy đổi.
+ * Tải video, lấy lời thoại, viết kịch bản, đọc lời, dựng video dọc 9:16 → bot gửi link video + chi phí quy đổi.
  *
  * - Gọi Claude qua withClaudeCliAccount + runClaude (claude/cli.ts): xoay tài khoản như các bước khác; hết lượt → tài khoản khác,
  *   làm lại từ đầu (lượt mới, hội thoại mới — không dùng lại kết quả lỗi của lượt trước).

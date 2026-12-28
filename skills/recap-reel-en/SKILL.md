@@ -1,9 +1,9 @@
 ---
 name: recap-reel-en
-description: Từ một link Facebook reel (hoặc YouTube, TikTok…) chứa phim ngắn: tải video, đọc phụ đề in sẵn, viết kịch bản recap tiếng Anh, đọc bằng giọng Christopher (Microsoft, edge-tts) tốc độ 1.3, tự chọn nhạc nền hợp thể loại phim và dựng video dọc 9:16 có tiêu đề và phụ đề tiếng Anh. Dùng khi người dùng gửi link reel/phim và muốn "recap tiếng Anh", "video review tiếng Anh", "English recap", "làm video recap giọng Christopher".
+description: Từ một link Facebook reel (hoặc YouTube, TikTok…) chứa phim ngắn: tải video, đọc phụ đề in sẵn, viết kịch bản recap tiếng Anh, đọc bằng giọng Christopher (Microsoft, edge-tts) tốc độ 1.3 (không nhạc nền) và dựng video dọc 9:16 có tiêu đề và phụ đề tiếng Anh. Dùng khi người dùng gửi link reel/phim và muốn "recap tiếng Anh", "video review tiếng Anh", "English recap", "làm video recap giọng Christopher".
 ---
 
-# Reel → video recap tiếng Anh (giọng Christopher, nhạc hợp phim)
+# Reel → video recap tiếng Anh (giọng Christopher, không nhạc nền)
 
 Trả lời người dùng bằng tiếng Việt; nội dung video bằng tiếng Anh.
 `SK` = `~/.claude/skills/recap-reel-en`. Làm việc trong scratchpad của phiên (`W=<scratchpad>/<tên phim>`),
@@ -48,7 +48,7 @@ Không có phụ đề in sẵn: dựa vào khung hình (xem nhiều ảnh), nó
 
 ## 3. Tóm tắt nhanh cho người dùng (tiếng Việt, 4–6 dòng)
 
-Tên phim, độ dài, thể loại, mạch chính, phim đã hết hay còn phần sau. Dùng để chọn nhạc và viết kịch bản.
+Tên phim, độ dài, thể loại, mạch chính, phim đã hết hay còn phần sau. Dùng để viết kịch bản.
 
 ## 4. Kịch bản tiếng Anh
 
@@ -62,24 +62,25 @@ node "$SK/scripts/scenes.cjs" --script "$W/script-en.json" --src ~/Downloads/ree
 Nghĩ một tiêu đề 2 dòng IN HOA, ngắn, gây tò mò (mỗi dòng ≤ 26 ký tự), ví dụ
 `2,000 YEARS BACK|TO SAVE THE FIRST EMPEROR`.
 
-## 5. Chọn nhạc nền
+## 5. Nhạc nền
 
-Đọc `references/music.md`, chọn một bản theo thể loại và nhịp phim. Không chắc thì dùng `Time_Back.mp3`.
+KHÔNG ghép nhạc nền: video chỉ có lời dẫn (`build.cjs` mặc định `--music none`). Chỉ khi người dùng yêu cầu rõ có nhạc
+thì mới đọc `references/music.md` và thêm `--music "$SK/assets/music/<file>.mp3"`.
 
 ## 6. Dựng video
 
 ```bash
 node "$SK/scripts/build.cjs" --script "$W/script-en.json" --src ~/Downloads/reel-<id>.mp4 \
   --out ~/Downloads/recap-<ten-phim>-EN.mp4 --title "LINE ONE|LINE TWO" \
-  --music "$SK/assets/music/<file>.mp3" --work "$W/build"
+  --work "$W/build"
 ```
 
-- Mặc định: giọng `edge:en-US-ChristopherNeural`, tốc độ 1.3, nhạc cân về -28 LUFS dưới giọng đọc,
+- Mặc định: giọng `edge:en-US-ChristopherNeural`, tốc độ 1.3, không nhạc nền,
   bỏ hẳn tiếng gốc, âm lượng cuối -14 LUFS. ~25 đoạn mất 2–4 phút: chạy nền (`run_in_background`) nếu lâu.
 - Tuỳ chỉnh bằng biến môi trường: `TTS_SPEED=1.15` (chậm hơn), `TTS_URL=edge:en-US-AndrewNeural`
-  (giọng khác: `edge-tts --list-voices | grep en-`), `MUSIC_VOLUME=1.4` (nhạc to hơn) / `0.7` (nhỏ hơn),
+  (giọng khác: `edge-tts --list-voices | grep en-`),
   `SOURCE_VOLUME=0.06` (nghe nhẹ tiếng nền phim).
-- Tham số: `--music none`, `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
+- Tham số: `--music file.mp3` (chỉ khi người dùng yêu cầu nhạc; `MUSIC_VOLUME` 1.4 to hơn / 0.7 nhỏ hơn), `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
   `--delogo x,y,w,h[;…]` (xoá logo), `--only N` để dựng lại một đoạn.
 - **Phim ngang hay dọc** (`build.cjs` tự nhận theo khung gốc):
   - Ngang: mặc định `--crop .125,0,.75,.8` (bỏ hai mép và dải phụ đề gốc ở đáy); phụ đề nằm cao hơn thì giảm h.
@@ -118,9 +119,8 @@ Cần sửa / dựng lại sau đó → làm lại từ đầu (tải lại phim
 
 ## 8. Giao cho người dùng
 
-- Đường dẫn file, độ dài, giọng, tốc độ, nhạc đã chọn (kèm 1 câu lý do).
-- Ghi nguồn nhạc theo `references/music.md` (bảng bổ sung: Kevin MacLeod CC BY 4.0), hoặc cảnh báo Content ID nếu dùng
-  bài trong danh sách chính (nhạc thương mại).
+- Đường dẫn file, độ dài, giọng, tốc độ.
+- Chỉ khi đã ghép nhạc theo yêu cầu: tên bài + ghi nguồn / cảnh báo Content ID theo `references/music.md`.
 - Nhắc ngắn: cảnh phim thuộc hãng gốc (trang reel thường là bên đăng lại); đăng recap có thể bị gỡ/khiếu nại;
   không đưa lên snapshort.tv khi chưa có quyền.
 - Không bắt chước giọng của một người thật (YouTuber, diễn viên).

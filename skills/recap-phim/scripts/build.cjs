@@ -39,7 +39,8 @@ if (!SCRIPT || !SRC || !OUT) {
 	process.exit(2);
 }
 const TITLE = arg('title', '').split('|').filter(Boolean);
-const MUSIC = arg('music', path.join(__dirname, '..', 'assets', 'music', 'Interloper.mp3'));
+// Mặc định KHÔNG ghép nhạc nền (chỉ lời dẫn); chỉ ghép khi truyền rõ --music file.mp3
+const MUSIC = arg('music', 'none');
 const WORK = path.resolve(arg('work', path.join(path.dirname(path.resolve(OUT)), '.recap-work-' + path.basename(OUT, '.mp4'))));
 const only = arg('only') !== undefined ? Number(arg('only')) : null;
 const CROP_ARG = arg('crop');

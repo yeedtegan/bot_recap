@@ -1,6 +1,6 @@
 ---
 name: recap-phim
-description: Tóm tắt, review và dựng video recap phim (dọc 9:16, lời dẫn tiếng Việt giọng Ngọc Huyền, phụ đề, nhạc nền) từ một link video (Facebook reel, YouTube…) hoặc file video có phụ đề in sẵn. Dùng khi người dùng gửi link phim và muốn "recap", "tóm tắt", "review", "làm video recap/review phim".
+description: Tóm tắt, review và dựng video recap phim (dọc 9:16, lời dẫn tiếng Việt giọng Ngọc Huyền, phụ đề, không nhạc nền) từ một link video (Facebook reel, YouTube…) hoặc file video có phụ đề in sẵn. Dùng khi người dùng gửi link phim và muốn "recap", "tóm tắt", "review", "làm video recap/review phim".
 ---
 
 # Recap phim → tóm tắt, review, video recap
@@ -61,12 +61,12 @@ node "$SK/scripts/scenes.cjs" --script <workdir>/script.json --src <phim gốc> 
 
 ## 5. Dựng video
 
-Chọn nhạc nền: đọc `references/music.md`, chọn 1 bản theo thể loại / không khí chính của phim.
+KHÔNG ghép nhạc nền: video chỉ có lời dẫn (`build.cjs` mặc định `--music none`). Chỉ khi người dùng yêu cầu rõ có nhạc
+thì mới đọc `references/music.md` và thêm `--music "$SK/assets/music/<file>.mp3"`.
 
 ```bash
 node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<ten>.mp4 \
-  --out ~/Downloads/recap-<ten>.mp4 --title "DÒNG TIÊU ĐỀ 1|DÒNG 2" --work <workdir>/build \
-  --music "$SK/assets/music/<file>.mp3"
+  --out ~/Downloads/recap-<ten>.mp4 --title "DÒNG TIÊU ĐỀ 1|DÒNG 2" --work <workdir>/build
 ```
 
 - Giọng: mặc định máy chủ TTS `http://207.148.72.198:8000/tts` (POST `{"text","voice":"Ngọc Huyền"}` →
@@ -92,8 +92,8 @@ node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<t
   không trả lời" để việc được làm lại sau.
 - `TTS_URL=linh` (giọng Linh của macOS; trên Linux là giọng Microsoft `vi-VN-HoaiMyNeural` qua edge-tts) chỉ dùng khi người dùng
   yêu cầu rõ giọng đó.
-- Tuỳ chỉnh: `TTS_SPEED` (1.15), `MUSIC_VOLUME` (hệ số thêm, mặc định 1: 1.4 to hơn / 0.7 nhỏ hơn — nhạc đã tự cân về `MUSIC_LUFS` -33), `SOURCE_VOLUME` (mặc định 0: bỏ hẳn tiếng gốc, vì lời thoại gốc lẫn với lời dẫn; chỉ đặt 0.05–0.1 khi người dùng muốn nghe tiếng nền phim),
-  `--music none|file.mp3`, `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
+- Tuỳ chỉnh: `TTS_SPEED` (1.15), `SOURCE_VOLUME` (mặc định 0: bỏ hẳn tiếng gốc, vì lời thoại gốc lẫn với lời dẫn; chỉ đặt 0.05–0.1 khi người dùng muốn nghe tiếng nền phim),
+  `--music file.mp3` (chỉ khi người dùng yêu cầu nhạc; `MUSIC_VOLUME` 1.4 to hơn / 0.7 nhỏ hơn), `--crop x,y,w,h` (phần khung hình giữ lại), `--blur x,y,w,h` (vùng làm mờ),
   `--delogo x,y,w,h[;…]` (xoá logo), `--only N` để dựng lại một đoạn.
 - **Phim ngang hay dọc** (`build.cjs` tự nhận theo khung gốc):
   - Ngang: mặc định `--crop .125,0,.75,.8` (bỏ hai mép và dải phụ đề gốc ở đáy); phụ đề nằm cao hơn thì giảm h.
@@ -133,10 +133,8 @@ Cần sửa / dựng lại sau đó → làm lại từ đầu (tải lại phim
 
 ## 7. Giao cho người dùng
 
-- Đường dẫn file, độ dài, giọng, nhạc. `open` file để người dùng xem.
-- Nhạc: tên bài đã chọn + lý do 1 câu. "Interloper" (Kevin MacLeod, CC BY 4.0) → nhắc ghi nguồn khi đăng:
-  `Music: "Interloper" by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0`. Bài khác trong `references/music.md`
-  là nhạc thương mại → nhắc dễ bị Content ID / rights manager nhận diện (mục "Bản quyền" trong đó).
+- Đường dẫn file, độ dài, giọng. `open` file để người dùng xem.
+- Chỉ khi đã ghép nhạc theo yêu cầu: tên bài + nhắc bản quyền theo mục "Bản quyền" trong `references/music.md`.
 - Nhắc ngắn: cảnh phim thuộc hãng gốc; đăng recap có thể bị gỡ/khiếu nại; không đưa lên snapshort.tv
   khi chưa có quyền.
 - Không bắt chước hay nhái giọng của một người thật (YouTuber, diễn viên): chỉ học lối kể.

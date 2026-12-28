@@ -130,7 +130,7 @@ export function registerHandlers(bot: Telegraf, getDist: () => CoordinatorState 
       if (!ctx.from || !ctx.chat || !isAllowedChat(ctx.chat, ctx.from?.id)) return;
       waiting.set(ctx.from.id, { kind: "recap", lang });
       await ctx.reply(
-        `${ctx.from.first_name ?? "Bạn"}, gửi LINK phim (Facebook reel, YouTube, TikTok…) ở dòng 1; dòng 2 (tuỳ chọn) là yêu cầu thêm, vd "dưới 3 phút", "nhạc giục giã hơn". Bot tải video, lấy lời thoại, viết kịch bản ${desc}, ghép nhạc nền, dựng video dọc 9:16 rồi gửi link (thường 15–40 phút).`,
+        `${ctx.from.first_name ?? "Bạn"}, gửi LINK phim (Facebook reel, YouTube, TikTok…) ở dòng 1; dòng 2 (tuỳ chọn) là yêu cầu thêm, vd "dưới 3 phút", "kể ngôi thứ nhất". Bot tải video, lấy lời thoại, viết kịch bản ${desc}, dựng video dọc 9:16 rồi gửi link (thường 15–40 phút).`,
         mainMenu,
       );
     });
