@@ -154,6 +154,34 @@ nhận tin xin tài khoản mới — thêm token mới (`claude setup-token`) v
 đã bật lại): xoá dòng id của nó trong `storage/claude-disabled.json` rồi khởi động lại bot.
 Kho chưa có token hoặc worker không với tới bot thì máy đó dùng `CLAUDE_CLI_OAUTH_TOKENS` của chính nó, không có nữa thì dùng tài khoản `claude` đăng nhập sẵn.
 
+## Máy chủ TTS Ngọc Huyền (VieNeu-TTS)
+
+Skill `recap-phim` đọc giọng qua máy chủ VieNeu-TTS (CPU, ONNX) — mặc định `http://207.148.72.198:8000/tts`. Cài / chạy trên
+máy Linux (root, không cần sudo; cần curl, git):
+
+```bash
+bash scripts/setup_and_run_vieneu_api.sh [start]   # cài (uv, clone VieNeu-TTS vào /root/AI/VieNeu-TTS) + chạy nền, nghe 0.0.0.0:8000
+bash scripts/setup_and_run_vieneu_api.sh status    # còn chạy không + GET /queue
+bash scripts/setup_and_run_vieneu_api.sh logs | restart | stop
+```
+
+Windows (PowerShell, nên "Run as Administrator" để mở tường lửa; chạy nền bằng Task Scheduler tác vụ `RecapVieneuTts`, tự chạy lại khi lỗi;
+dùng chung `api_server.py` lấy từ script `.sh` trên):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 setup [-Dir C:\AI\VieNeu-TTS] [-Port 8000] [-Workers 1] [-AtStartup]
+powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 status | logs | restart | stop | uninstall
+```
+
+Windows cấu hình bằng tham số của `setup` (không đọc env `VIENEU_*`): `-Dir`, `-ListenHost` (mặc định IP Tailscale, không có thì 0.0.0.0), `-Port`,
+`-Workers`, `-QueueMax`, `-QueueTimeout`, `-AtStartup` (chạy khi bật máy). Chạy lại `setup` giữ cấu hình đã lưu, chỉ đổi tham số ghi ra;
+muốn về mặc định thì `uninstall` rồi `setup` lại.
+
+Env (Linux): `VIENEU_DIR`, `VIENEU_HOST`, `VIENEU_PORT`, `VIENEU_WORKERS` (số câu đọc cùng lúc, mặc định 1 — mỗi bản model ~1,5 GB RAM,
+chỉ tăng khi máy dư nhân CPU), `VIENEU_QUEUE_MAX` (200), `VIENEU_QUEUE_TIMEOUT` (0 = chờ không giới hạn).
+API không có khoá: chặn cổng bằng tường lửa nếu cần. Máy chủ thứ hai (chia tải): chạy script trên máy khác rồi đặt
+`TTS_URL=http://<máy>:8000` cho một phần worker.
+
 ## Cài đặt
 
 ```bash
