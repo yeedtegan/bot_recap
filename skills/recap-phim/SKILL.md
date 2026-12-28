@@ -76,6 +76,9 @@ node "$SK/scripts/build.cjs" --script <workdir>/script.json --src ~/Downloads/<t
   Kiểm tra trước: `curl -s -m 300 -X POST http://207.148.72.198:8000/tts -H "Content-Type: application/json" -d '{"text":"Thử.","voice":"Ngọc Huyền"}' -o /dev/null -w "%{http_code}\n"`.
   Máy chủ dùng chung cho nhiều máy recap nên lúc đông có thể chậm (vài phút mới trả, hoặc hết giờ): đó là BẬN, không phải hỏng —
   đợi rồi thử lại (cách 2–3 phút một lần, tối đa khoảng 60 phút), lệnh dựng chạy lại sẽ dùng lại các đoạn đã đọc xong.
+  `build.cjs` có khoá TTS theo máy: mỗi lúc chỉ 1 bản dựng trên máy gọi máy chủ, các bản khác in
+  `TTS: đoạn N đang chờ khoá …` và tự đợi — đó là bình thường (không phải treo): không giết lệnh dựng, không đặt `TTS_SLOTS=0`
+  hay xoá thư mục khoá để chen lên. Thời gian chờ khoá không tính vào 60 phút "máy chủ không trả lời" ở trên.
   Không vào được (cổng 8000 bị tường lửa chặn): dùng đường hầm
   `ssh -f -N -L 18000:127.0.0.1:8000 207.148.72.198` rồi `TTS_URL=http://127.0.0.1:18000`;
   xong thì `pkill -f "18000:127.0.0.1:8000"`. Không tự sửa tường lửa máy chủ.

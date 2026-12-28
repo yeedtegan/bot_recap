@@ -19,7 +19,8 @@
 // "edge:en-US-AvaNeural" = Microsoft voice via edge-tts), TTS_VOICE
 // (default "Ngọc Huyền"), TTS_SPEED (default 1.15), MUSIC_LUFS (default -33: every music track is gain-matched to this
 // loudness under the voice — same level Interloper had at the old fixed volume 0.24), MUSIC_VOLUME (extra multiplier, default 1),
-// SOURCE_VOLUME (default 0: the source's dialogue is not heard)
+// SOURCE_VOLUME (default 0: the source's dialogue is not heard), TTS_SLOTS (default 1: lệnh gọi máy chủ TTS cùng lúc
+// trên 1 máy — các bản dựng khác chờ khoá; 0 = tắt), TTS_LOCK_DIR (default <tmp>/recap-tts-lock)
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -63,6 +64,75 @@ const MUSIC_VOLUME = Number(process.env.MUSIC_VOLUME ?? 1);
 const MUSIC_LUFS = Number(process.env.MUSIC_LUFS ?? -33);
 /** The source's own sound (dialogue, dub, music): off by default so only the narration and music are heard */
 const SOURCE_VOLUME = Number(process.env.SOURCE_VOLUME ?? 0);
+
+// Khoá TTS theo máy: máy chủ TTS (VieNeu, CPU) dùng chung cho mọi máy recap — nhiều bản dựng cùng gửi thì câu nào cũng
+// xếp hàng tới hết giờ. Mỗi máy chỉ TTS_SLOTS (mặc định 1, 0 = tắt khoá) lệnh gọi máy chủ cùng lúc; bản dựng khác chờ khoá.
+// Khoá = thư mục <TTS_LOCK_DIR>/slot-N (mkdir nguyên tử) + file owner "<pid> <ms>"; giữ trong 1 câu rồi trả.
+// Tiến trình chết giữa chừng (kill, máy treo) → khoá bị dọn khi pid không còn sống hoặc giữ quá TTS_LOCK_STALE_MIN phút.
+const os = require('node:os');
+const TTS_SLOTS = Math.max(0, Math.floor(Number(process.env.TTS_SLOTS ?? 1)) || 0);
+const TTS_LOCK_DIR = process.env.TTS_LOCK_DIR || path.join(os.tmpdir(), 'recap-tts-lock');
+const TTS_LOCK_STALE_MS = Number(process.env.TTS_LOCK_STALE_MIN ?? 15) * 60_000;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let heldTtsSlot = null;
+
+function pidAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return e.code === 'EPERM';
+	}
+}
+
+/** Khoá bỏ quên: chủ đã chết, giữ quá lâu, hoặc chưa kịp ghi owner mà đã cũ (chết ngay sau mkdir). */
+function ttsLockStale(dir) {
+	try {
+		const [pid, at] = fs.readFileSync(path.join(dir, 'owner'), 'utf8').trim().split(/\s+/).map(Number);
+		return !pidAlive(pid) || Date.now() - at > TTS_LOCK_STALE_MS;
+	} catch {
+		try {
+			return Date.now() - fs.statSync(dir).mtimeMs > 30_000;
+		} catch {
+			return false; // vừa bị trả
+		}
+	}
+}
+
+function acquireTtsSlot(id) {
+	if (!TTS_SLOTS) return;
+	fs.mkdirSync(TTS_LOCK_DIR, { recursive: true });
+	const t0 = Date.now();
+	let lastLog = t0;
+	for (;;) {
+		for (let n = 0; n < TTS_SLOTS; n++) {
+			const dir = path.join(TTS_LOCK_DIR, `slot-${n}`);
+			try {
+				fs.mkdirSync(dir);
+				fs.writeFileSync(path.join(dir, 'owner'), `${process.pid} ${Date.now()}`);
+				heldTtsSlot = dir;
+				const waited = Math.round((Date.now() - t0) / 1000);
+				if (waited >= 5) console.error(`TTS: đoạn ${id} có khoá sau ${waited}s chờ`);
+				return;
+			} catch (e) {
+				if (e.code !== 'EEXIST') throw e;
+				if (ttsLockStale(dir)) fs.rmSync(dir, { recursive: true, force: true });
+			}
+		}
+		if (Date.now() - lastLog >= 60_000) {
+			lastLog = Date.now();
+			console.error(`TTS: đoạn ${id} đang chờ khoá (bản dựng khác trên máy này đang đọc) — ${Math.round((lastLog - t0) / 1000)}s`);
+		}
+		sleepMs(300 + Math.random() * 700);
+	}
+}
+
+function releaseTtsSlot() {
+	if (!heldTtsSlot) return;
+	fs.rmSync(heldTtsSlot, { recursive: true, force: true });
+	heldTtsSlot = null;
+}
+process.on('exit', releaseTtsSlot);
 
 fs.mkdirSync(WORK, { recursive: true });
 const segs = JSON.parse(fs.readFileSync(SCRIPT, 'utf8'));
@@ -155,8 +225,15 @@ function ttsServer(id, s, voice) {
 			try {
 				if (EDGE_VOICE)
 					execFileSync(EDGE_TTS, ['--voice', EDGE_VOICE, '--text', piece, '--write-media', out], { stdio: 'pipe' });
-				else
-					execFileSync('curl', ['-sf', '-m', '300', '-X', 'POST', `${TTS_URL}/tts`, '-H', 'Content-Type: application/json', '--data-binary', `@${body}`, '-o', out]);
+				else {
+					// Giữ khoá đúng 1 câu; nghỉ chờ thử lại (catch bên dưới) là lúc đã trả khoá
+					acquireTtsSlot(id);
+					try {
+						execFileSync('curl', ['-sf', '-m', '300', '-X', 'POST', `${TTS_URL}/tts`, '-H', 'Content-Type: application/json', '--data-binary', `@${body}`, '-o', out]);
+					} finally {
+						releaseTtsSlot();
+					}
+				}
 				if (fs.statSync(out).size > 1000) return out;
 				throw new Error('empty audio');
 			} catch (e) {
