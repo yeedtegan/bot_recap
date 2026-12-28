@@ -156,7 +156,7 @@ Kho chưa có token hoặc worker không với tới bot thì máy đó dùng `C
 
 ## Máy chủ TTS Ngọc Huyền (VieNeu-TTS)
 
-Skill `recap-phim` đọc giọng qua máy chủ VieNeu-TTS (CPU, ONNX) — mặc định `http://207.148.72.198:8000/tts`. Cài / chạy trên
+Skill `recap-phim` đọc giọng qua máy chủ VieNeu-TTS (CPU, ONNX; trên Windows chạy được cả GPU NVIDIA) — mặc định `http://207.148.72.198:8000/tts`. Cài / chạy trên
 máy Linux (root, không cần sudo; cần curl, git):
 
 ```bash
@@ -169,13 +169,17 @@ Windows (PowerShell, nên "Run as Administrator" để mở tường lửa; ch�
 dùng chung `api_server.py` lấy từ script `.sh` trên):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 setup [-Dir C:\AI\VieNeu-TTS] [-Port 8000] [-Workers 1] [-AtStartup]
+powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 setup [-Dir C:\AI\VieNeu-TTS] [-Port 8000] [-Workers 1] [-Device auto|gpu|cpu] [-AtStartup]
 powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 status | logs | restart | stop | uninstall
 ```
 
 Windows cấu hình bằng tham số của `setup` (không đọc env `VIENEU_*`): `-Dir`, `-ListenHost` (mặc định IP Tailscale, không có thì 0.0.0.0), `-Port`,
 `-Workers`, `-QueueMax`, `-QueueTimeout`, `-AtStartup` (chạy khi bật máy). Chạy lại `setup` giữ cấu hình đã lưu, chỉ đổi tham số ghi ra;
 muốn về mặc định thì `uninstall` rồi `setup` lại.
+
+GPU trên Windows: `-Device auto` (mặc định) thấy GPU NVIDIA thì cài torch CUDA (tải vài GB), đọc thử 1 câu, không chạy được thì tự về CPU;
+`gpu` = bắt buộc GPU, lỗi thì dừng; `cpu` = chỉ CPU. Cần RTX 20 / GTX 16 trở lên và driver mới, mỗi worker khoảng 1 GB VRAM.
+Kết quả được lưu; đổi card / cập nhật driver xong thì chạy lại `setup -Device auto`. Đang chạy bằng gì: `GET /health` (`device`: `cuda` / `cpu`).
 
 Env (Linux): `VIENEU_DIR`, `VIENEU_HOST`, `VIENEU_PORT`, `VIENEU_WORKERS` (số câu đọc cùng lúc, mặc định 1 — mỗi bản model ~1,5 GB RAM,
 chỉ tăng khi máy dư nhân CPU), `VIENEU_QUEUE_MAX` (200), `VIENEU_QUEUE_TIMEOUT` (0 = chờ không giới hạn).

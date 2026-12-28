@@ -208,8 +208,9 @@ echo "[7/8] Tạo api_server.py..."
 
 cat > "$APP_DIR/api_server.py" <<'PY'
 """
-VieNeu-TTS CPU API — HÀNG ĐỢI: tối đa VIENEU_WORKERS job /tts chạy cùng lúc (mặc định 1), còn lại xếp hàng theo thứ tự đến.
-- Mỗi luồng 1 bản model riêng (Vieneu backend onnx) — không dùng chung 1 model giữa 2 job (engine có thể không thread-safe).
+VieNeu-TTS API (CPU / GPU) — HÀNG ĐỢI: tối đa VIENEU_WORKERS job /tts chạy cùng lúc (mặc định 1), còn lại xếp hàng theo thứ tự đến.
+- VIENEU_BACKEND: "onnx" (mặc định, CPU) | "pytorch" (GPU NVIDIA, cần torch CUDA trong .venv).
+- Mỗi luồng 1 bản model riêng — không dùng chung 1 model giữa 2 job (engine có thể không thread-safe).
 - Hàng chờ tối đa VIENEU_QUEUE_MAX job (mặc định 200): đầy → 429. Chờ quá VIENEU_QUEUE_TIMEOUT giây (mặc định 0 = không giới hạn) → 503.
 - Chờ không chiếm thread (asyncio.Semaphore) → /health, /queue vẫn trả lời ngay khi hàng đợi dài.
 - GET /queue: đang chạy / đang chờ / đã xong / lỗi.
@@ -238,17 +239,35 @@ WORKERS = max(1, int(os.environ.get("VIENEU_WORKERS", "1") or 1))
 QUEUE_MAX = max(0, int(os.environ.get("VIENEU_QUEUE_MAX", "200") or 200))
 QUEUE_TIMEOUT = max(0.0, float(os.environ.get("VIENEU_QUEUE_TIMEOUT", "0") or 0))
 
+BACKEND = (os.environ.get("VIENEU_BACKEND") or "onnx").strip().lower()
+if BACKEND not in ("onnx", "pytorch"):
+    raise SystemExit(f"VIENEU_BACKEND không hợp lệ: {BACKEND} (onnx | pytorch)")
+DEVICE = "cuda" if BACKEND == "pytorch" else "cpu"
+ENGINE_ARGS = {"backend": BACKEND, "device": DEVICE}
+if DEVICE == "cuda":
+    import torch
+
+    if not torch.cuda.is_available():
+        raise SystemExit("torch không thấy GPU CUDA — kiểm tra driver NVIDIA.")
+    # GPU không có bf16 (GTX 16, RTX 20…): VieNeu tự chọn fp16 nhưng chưa kiểm chứng chất lượng → dùng fp32 cho chắc.
+    if not torch.cuda.is_bf16_supported(including_emulation=False):
+        ENGINE_ARGS["dtype"] = "float32"
+    print(f"GPU: {torch.cuda.get_device_name(0)} (dtype {ENGINE_ARGS.get('dtype', 'auto')})", flush=True)
+
 app = FastAPI(
-    title="VieNeu-TTS CPU API",
+    title="VieNeu-TTS API",
     version="1.1.0",
-    description=f"Local VieNeu-TTS v3 Turbo API using ONNX CPU backend — tối đa {WORKERS} job cùng lúc, còn lại xếp hàng.",
+    description=f"Local VieNeu-TTS v3 Turbo API ({BACKEND}/{DEVICE}) — tối đa {WORKERS} job cùng lúc, còn lại xếp hàng.",
 )
 
-print(f"Khởi tạo {WORKERS} bản VieNeu backend=onnx (tối đa {WORKERS} job cùng lúc)...", flush=True)
+print(f"Khởi tạo {WORKERS} bản VieNeu backend={BACKEND} device={DEVICE} (tối đa {WORKERS} job cùng lúc)...", flush=True)
 ENGINES: "queue.SimpleQueue[Vieneu]" = queue.SimpleQueue()
 _first = None
 for i in range(WORKERS):
-    eng = Vieneu(backend="onnx")
+    eng = Vieneu(**ENGINE_ARGS)
+    if DEVICE == "cuda":
+        # Đọc thử: dựng sẵn CUDA graph và lộ lỗi GPU (thiếu VRAM, driver…) ngay lúc khởi động.
+        eng.infer("Xin chào.")
     _first = _first or eng
     ENGINES.put(eng)
     print(f"  bản {i + 1}/{WORKERS}: OK", flush=True)
@@ -373,7 +392,7 @@ def synthesize(text: str, voice_id: str, output_path: Path):
 def root():
     return {
         "status": "ok",
-        "service": "VieNeu-TTS CPU API",
+        "service": "VieNeu-TTS API",
         "default_voice": "Ngọc Huyền",
         "docs": "/docs",
         "workers": WORKERS,
@@ -384,8 +403,8 @@ def root():
 def health():
     return {
         "status": "ok",
-        "backend": "onnx",
-        "device": "cpu",
+        "backend": BACKEND,
+        "device": DEVICE,
         "workers": WORKERS,
         "running": STATS["running"],
         "waiting": STATS["waiting"],

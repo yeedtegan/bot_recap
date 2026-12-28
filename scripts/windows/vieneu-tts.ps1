@@ -1,21 +1,25 @@
 ﻿<#
-  Máy chủ TTS Ngọc Huyền (VieNeu-TTS v3 Turbo, CPU / ONNX) trên Windows — cài đặt + chạy NỀN (Task Scheduler, tự chạy lại khi lỗi).
+  Máy chủ TTS Ngọc Huyền (VieNeu-TTS v3 Turbo, GPU NVIDIA hoặc CPU) trên Windows — cài đặt + chạy NỀN (Task Scheduler, tự chạy lại khi lỗi).
   Bản Windows của scripts/setup_and_run_vieneu_api.sh: cùng api_server.py (lấy nguyên khối từ file .sh đó — sửa API ở MỘT chỗ),
   cùng hàng đợi, cùng API (POST /tts, GET /health, /queue, /voices).
 
   Chạy trong thư mục repo bot_recap (PowerShell; lệnh setup nên mở "Run as Administrator" để mở tường lửa):
     powershell -ExecutionPolicy Bypass -File scripts\windows\vieneu-tts.ps1 setup [-Dir C:\AI\VieNeu-TTS] [-ListenHost <ip>]
                                                 [-Port 8000] [-Workers 1] [-QueueMax 200] [-QueueTimeout 0] [-AtStartup]
+                                                [-Device auto|gpu|cpu]
     ... vieneu-tts.ps1 start | stop | restart | status | logs | uninstall
 
   setup:
     1. Cài (winget) nếu thiếu: Git; cài uv (astral.sh) nếu thiếu.
     2. Clone / cập nhật https://github.com/pnnbao97/VieNeu-TTS vào -Dir (mặc định %USERPROFILE%\AI\VieNeu-TTS).
-    3. uv sync --frozen (môi trường CPU, không torch) + fastapi, uvicorn, python-multipart vào .venv của VieNeu; kiểm tra ONNX CPU.
-    4. Ghi api_server.py (từ scripts/setup_and_run_vieneu_api.sh).
+    3. uv sync --frozen (GPU: thêm --extra cuda = torch CUDA 12.8, tải vài GB) + fastapi, uvicorn, python-multipart vào .venv của VieNeu.
+    4. Ghi api_server.py (từ scripts/setup_and_run_vieneu_api.sh). GPU: đọc thử 1 câu trên GPU.
     5. Mở cổng tường lửa (cần Administrator).
     6. Tạo tác vụ "RecapVieneuTts": chạy ẩn khi người dùng ĐĂNG NHẬP (mặc định) hoặc khi BẬT MÁY (-AtStartup, cần Administrator),
        chết thì 10 giây sau tự chạy lại. Rồi chạy luôn, đợi /health (lần đầu tải model từ HuggingFace — vài phút).
+  -Device: auto (mặc định) = có GPU NVIDIA thì dùng, GPU không chạy được thì về CPU; gpu = bắt buộc GPU (lỗi thì dừng); cpu = chỉ CPU (ONNX).
+    GPU cần RTX 20 / GTX 16 trở lên, driver NVIDIA mới; mỗi worker tốn khoảng 1 GB VRAM. Kết quả gpu / cpu được lưu lại;
+    đổi card hoặc cập nhật driver xong thì chạy lại setup -Device auto.
   Cấu hình (Dir, host, port, workers, AtStartup…) lưu trong tác vụ; chạy lại setup thì tham số không ghi giữ giá trị cũ,
   chỉ tham số ghi ra mới đổi. Muốn về mặc định (vd bỏ -AtStartup): uninstall rồi setup lại.
   Log: <Dir>\logs\api.log (quá 10 MB → đổi thành .1).
@@ -32,7 +36,9 @@ param(
   [int]$Workers = 1,
   [int]$QueueMax = 200,
   [double]$QueueTimeout = 0,
-  [switch]$AtStartup
+  [switch]$AtStartup,
+  [ValidateSet("auto", "gpu", "cpu")]
+  [string]$Device = "auto"
 )
 
 $ErrorActionPreference = "Stop"
@@ -113,7 +119,7 @@ function Resolve-Dir {
 function Restore-SavedConfig {
   $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if (-not $t) { return }
-  foreach ($n in "Port", "Workers", "QueueMax", "QueueTimeout") {
+  foreach ($n in "Port", "Workers", "QueueMax", "QueueTimeout", "Device") {
     $v = Get-TaskArg $n
     if ($v -and -not $Bound.ContainsKey($n)) { Set-Variable -Name $n -Value $v -Scope Script }
   }
@@ -129,7 +135,7 @@ function Restore-SavedConfig {
     $script:ListenHost = $saved
   }
   if (-not $Bound.ContainsKey("AtStartup") -and $t.Triggers[0].CimClass.CimClassName -eq "MSFT_TaskBootTrigger") { $script:AtStartup = $true }
-  Say "giữ cấu hình đã lưu: host $ListenHost, port $Port, workers $Workers, queue $QueueMax / $QueueTimeout giây$(if ($AtStartup) { ', chạy khi bật máy' })."
+  Say "giữ cấu hình đã lưu: host $ListenHost, port $Port, workers $Workers, queue $QueueMax / $QueueTimeout giây, device $Device$(if ($AtStartup) { ', chạy khi bật máy' })."
 }
 
 # Xoá luật tường lửa do script này tạo (trừ luật tên $keep).
@@ -190,6 +196,56 @@ function Show-Status($d) {
   if (Test-Path $log) { Say "log: $log"; Get-Content $log -Tail 15 -Encoding UTF8 }
 }
 
+# Tên + VRAM + driver của GPU NVIDIA ("" = không có GPU / chưa cài driver).
+function Get-NvidiaGpu {
+  $c = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+  $smi = if ($c) { $c.Source } else { "$env:SystemRoot\System32\nvidia-smi.exe" }
+  if (-not (Test-Path $smi)) { return "" }
+  try {
+    $out = & $smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null
+    if ($LASTEXITCODE -ne 0) { return "" }
+    return ([string]($out | Select-Object -First 1)).Trim()
+  } catch { return "" }
+}
+
+function Set-DeviceEnv($dev) {
+  $env:VIENEU_BACKEND = if ($dev -eq "gpu") { "pytorch" } else { "onnx" }
+  $env:VIENEU_WORKERS = "$Workers"
+  # In tiếng Việt không lỗi mã (cp1252) trên Windows.
+  $env:PYTHONUTF8 = "1"
+  $env:PYTHONIOENCODING = "utf-8"
+}
+
+# Cài .venv + api_server.py cho $dev (gpu / cpu) và kiểm tra; lỗi thì throw. Chạy trong thư mục VieNeu.
+function Install-Env($uv, $d, $dev) {
+  # --inexact: không gỡ fastapi / uvicorn đã cài — bước sau lỗi thì bản cũ vẫn chạy lại được.
+  $syncArgs = @("sync", "--frozen", "--inexact")
+  if ($dev -eq "gpu") { $syncArgs += @("--extra", "cuda") }
+  $env:UV_HTTP_TIMEOUT = "300"    # torch CUDA nặng vài GB.
+  Say "uv $syncArgs (môi trường $dev)…"
+  & $uv @syncArgs | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "uv sync lỗi." }
+  $py = Get-Py $d
+  if (-not (Test-Path $py)) { throw "Không tạo được $py" }
+  Say "cài fastapi, uvicorn, python-multipart vào .venv…"
+  & $uv pip install --python $py fastapi "uvicorn[standard]" python-multipart | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "uv pip install lỗi." }
+  Say "kiểm tra VieNeu + ONNX…"
+  & $py -c "import onnxruntime as ort; from vieneu import Vieneu; p = ort.get_available_providers(); print('ONNX Runtime', ort.__version__, p); assert 'CPUExecutionProvider' in p" | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "VieNeu / ONNX chưa dùng được." }
+  Write-ApiServer $d
+  & $py -m py_compile api_server.py
+  if ($LASTEXITCODE -ne 0) { throw "api_server.py lỗi cú pháp." }
+  Say "api_server.py: OK"
+  if ($dev -eq "gpu") {
+    Say "đọc thử trên GPU (lần đầu tải model — có thể vài phút)…"
+    Set-DeviceEnv $dev
+    & $py -c "import api_server" | Out-Host    # nạp model + đọc 1 câu, đúng như lúc chạy thật.
+    if ($LASTEXITCODE -ne 0) { throw "VieNeu không chạy được trên GPU (xem lỗi ở trên: driver cũ, GPU đời cũ, thiếu VRAM hoặc lỗi mạng khi tải model)." }
+    Say "GPU: OK"
+  }
+}
+
 # Vòng chạy (Task Scheduler gọi "run"): chạy uvicorn, chết thì 10 giây sau chạy lại; log nối vào file.
 function Run-Loop($d) {
   $py = Get-Py $d
@@ -199,12 +255,9 @@ function Run-Loop($d) {
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
   Set-Location $d
   $h = if ($ListenHost) { $ListenHost } else { "0.0.0.0" }
-  $env:VIENEU_WORKERS = "$Workers"
+  Set-DeviceEnv $Device
   $env:VIENEU_QUEUE_MAX = "$QueueMax"
   $env:VIENEU_QUEUE_TIMEOUT = "$QueueTimeout"
-  # In tiếng Việt ra log không lỗi mã (cp1252) trên Windows.
-  $env:PYTHONUTF8 = "1"
-  $env:PYTHONIOENCODING = "utf-8"
   $env:PYTHONUNBUFFERED = "1"
   # Chạy qua 1 file .cmd để log giữ nguyên UTF-8 — PowerShell 5 đổi mã khi chuyển hướng.
   $env:VN_PY = $py; $env:VN_LOG = $log; $env:VN_HOST = $h; $env:VN_PORT = "$Port"
@@ -212,7 +265,7 @@ function Run-Loop($d) {
   [IO.File]::WriteAllText($runCmd, "@echo off`r`n`"%VN_PY%`" -m uvicorn api_server:app --host %VN_HOST% --port %VN_PORT% >> `"%VN_LOG%`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n", (New-Object Text.ASCIIEncoding))
   while ($true) {
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 10MB) { Move-Item -Force $log "$log.1" }
-    Add-Content -Path $log -Encoding UTF8 -Value "===== $(Get-Date -Format s) khởi động VieNeu API ${h}:$Port (workers $Workers) ====="
+    Add-Content -Path $log -Encoding UTF8 -Value "===== $(Get-Date -Format s) khởi động VieNeu API ${h}:$Port (device $Device, workers $Workers) ====="
     & cmd.exe /d /c $runCmd
     Add-Content -Path $log -Encoding UTF8 -Value "===== $(Get-Date -Format s) VieNeu API thoát (mã $LASTEXITCODE) — chạy lại sau 10 giây ====="
     Start-Sleep -Seconds 10
@@ -224,6 +277,11 @@ function Setup($d) {
   if ($Workers -lt 1) { throw "-Workers phải ≥ 1." }
   if ($AtStartup -and -not (Test-Admin)) { throw "-AtStartup cần chạy bằng Administrator." }
   Update-PathFromRegistry
+  $want = $Device
+  $gpu = if ($want -eq "cpu") { "" } else { Get-NvidiaGpu }
+  if ($want -eq "gpu" -and -not $gpu) { throw "-Device gpu nhưng không thấy GPU NVIDIA (nvidia-smi) — cài driver NVIDIA rồi chạy lại, hoặc dùng -Device cpu." }
+  $script:Device = if ($gpu) { "gpu" } else { "cpu" }
+  Say $(if ($gpu) { "GPU: $gpu" } elseif ($want -eq "cpu") { "chạy bằng CPU." } else { "không thấy GPU NVIDIA — chạy bằng CPU." })
   Ensure-Tool "git" "Git.Git" "Git"
   Ensure-Uv
   $uv = Get-UvExe
@@ -248,22 +306,14 @@ function Setup($d) {
   Push-Location $d
   try {
     Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue
-    Say "uv sync --frozen (môi trường CPU)…"
-    # --inexact: không gỡ fastapi / uvicorn đã cài — bước sau lỗi thì bản cũ vẫn chạy lại được.
-    & $uv sync --frozen --inexact | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "uv sync lỗi." }
-    $py = Get-Py $d
-    if (-not (Test-Path $py)) { throw "Không tạo được $py" }
-    Say "cài fastapi, uvicorn, python-multipart vào .venv…"
-    & $uv pip install --python $py fastapi "uvicorn[standard]" python-multipart | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "uv pip install lỗi." }
-    Say "kiểm tra VieNeu + ONNX CPU…"
-    & $py -c "import onnxruntime as ort; from vieneu import Vieneu; p = ort.get_available_providers(); print('ONNX Runtime', ort.__version__, p); assert 'CPUExecutionProvider' in p" | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "VieNeu / ONNX CPU chưa dùng được." }
-    Write-ApiServer $d
-    & $py -m py_compile api_server.py
-    if ($LASTEXITCODE -ne 0) { throw "api_server.py lỗi cú pháp." }
-    Say "api_server.py: OK"
+    try { Install-Env $uv $d $Device }
+    catch {
+      if ($want -ne "auto" -or $Device -ne "gpu") { throw }
+      Say "⚠️ $($_.Exception.Message)"
+      Say "⚠️ chuyển sang chạy bằng CPU. Sửa xong lỗi GPU thì chạy lại: setup -Device auto"
+      $script:Device = "cpu"
+      Install-Env $uv $d $Device
+    }
     $updated = $true
   } finally {
     Pop-Location
@@ -288,7 +338,7 @@ function Setup($d) {
   }
 
   $ps = (Get-Command powershell.exe).Source
-  $runArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" run -Dir `"$d`" -ListenHost $ListenHost -Port $Port -Workers $Workers -QueueMax $QueueMax -QueueTimeout $QueueTimeout"
+  $runArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" run -Dir `"$d`" -ListenHost $ListenHost -Port $Port -Workers $Workers -QueueMax $QueueMax -QueueTimeout $QueueTimeout -Device $Device"
   $action = New-ScheduledTaskAction -Execute $ps -WorkingDirectory $d -Argument $runArgs
   # Priority 4 = mức thường; mặc định của Task Scheduler là 7 (dưới thường) làm TTS chậm khi máy bận.
   $settings = New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
@@ -313,7 +363,7 @@ function Setup($d) {
   for ($i = 0; $i -lt 120; $i++) {
     try { Invoke-RestMethod -Uri "http://${h}:$Port/health" -TimeoutSec 5 | Out-Null; $ok = $true; break } catch { Start-Sleep -Seconds 5 }
   }
-  if ($ok) { Say "✅ VieNeu API chạy nền tại http://${ListenHost}:$Port (workers $Workers)" }
+  if ($ok) { Say "✅ VieNeu API chạy nền tại http://${ListenHost}:$Port ($Device, workers $Workers)" }
   else { Say "⚠️ sau 10 phút /health chưa trả lời — xem log: vieneu-tts.ps1 logs" }
   Show-Status $d
   Write-Host ""
