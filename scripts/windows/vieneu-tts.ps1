@@ -293,7 +293,8 @@ function Setup($d) {
   # Priority 4 = mức thường; mặc định của Task Scheduler là 7 (dưới thường) làm TTS chậm khi máy bận.
   $settings = New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-  $user = "$env:USERDOMAIN\$env:USERNAME"
+  # Tên tài khoản THẬT của phiên (MÁY\tên): $env:USERDOMAIN có máy là "WORKGROUP" → Windows không tra được tài khoản (0x80070534).
+  $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   if ($AtStartup) {
     $trigger = New-ScheduledTaskTrigger -AtStartup
     # S4U: chạy khi bật máy, không cần đăng nhập, không lưu mật khẩu.

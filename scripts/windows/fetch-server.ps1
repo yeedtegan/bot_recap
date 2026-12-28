@@ -269,7 +269,8 @@ function Setup {
     -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" run"
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-  $user = "$env:USERDOMAIN\$env:USERNAME"
+  # Tên tài khoản THẬT của phiên (MÁY\tên): $env:USERDOMAIN có máy là "WORKGROUP" → Windows không tra được tài khoản (0x80070534).
+  $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   if ($AtStartup) {
     if (-not (Test-Admin)) { throw "-AtStartup cần chạy bằng Administrator." }
     $trigger = New-ScheduledTaskTrigger -AtStartup
