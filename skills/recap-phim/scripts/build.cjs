@@ -19,8 +19,9 @@
 // "edge:en-US-AvaNeural" = Microsoft voice via edge-tts), TTS_VOICE
 // (default "Ngọc Huyền"), TTS_SPEED (default 1.15), MUSIC_LUFS (default -33: every music track is gain-matched to this
 // loudness under the voice — same level Interloper had at the old fixed volume 0.24), MUSIC_VOLUME (extra multiplier, default 1),
-// SOURCE_VOLUME (default 0: the source's dialogue is not heard), TTS_SLOTS (default 1: lệnh gọi máy chủ TTS cùng lúc
-// trên 1 máy — các bản dựng khác chờ khoá; 0 = tắt), TTS_LOCK_DIR (default <tmp>/recap-tts-lock)
+// SOURCE_VOLUME (default 0: the source's dialogue is not heard), TTS_URLS (nhiều máy TTS, ngăn bởi dấu phẩy — mỗi câu tới
+// máy rảnh nhất; không đặt = TTS_URL), TTS_SLOTS (câu cùng lúc tới 1 máy TTS từ máy này; mặc định = workers máy TTS báo,
+// chưa biết thì 1; 0 = tắt khoá), TTS_COOLDOWN_S (180: máy lỗi nghỉ), TTS_LOCK_DIR (default <tmp>/recap-tts-lock)
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -65,16 +66,31 @@ const MUSIC_LUFS = Number(process.env.MUSIC_LUFS ?? -33);
 /** The source's own sound (dialogue, dub, music): off by default so only the narration and music are heard */
 const SOURCE_VOLUME = Number(process.env.SOURCE_VOLUME ?? 0);
 
-// Khoá TTS theo máy: máy chủ TTS (VieNeu, CPU) dùng chung cho mọi máy recap — nhiều bản dựng cùng gửi thì câu nào cũng
-// xếp hàng tới hết giờ. Mỗi máy chỉ TTS_SLOTS (mặc định 1, 0 = tắt khoá) lệnh gọi máy chủ cùng lúc; bản dựng khác chờ khoá.
-// Khoá = thư mục <TTS_LOCK_DIR>/slot-N (mkdir nguyên tử) + file owner "<pid> <ms>"; giữ trong 1 câu rồi trả.
-// Tiến trình chết giữa chừng (kill, máy treo) → khoá bị dọn khi pid không còn sống hoặc giữ quá TTS_LOCK_STALE_MIN phút.
+// Máy chủ TTS (VieNeu) dùng chung cho mọi máy recap; có thể có NHIỀU máy: TTS_URLS="http://a:8000,http://b:8000"
+// (không đặt thì dùng TTS_URL). MỌI máy phải cùng model VieNeu + giọng — 1 video có thể ghép câu đọc từ nhiều máy.
+// Mỗi câu: hỏi GET /health mọi máy (running, waiting, workers) → chọn máy rảnh nhất = (running + waiting) / workers.
+// Máy không trả /health kịp (đang quá tải) vẫn được dùng nhưng xếp cuối.
+// Khoá theo máy TTS, chung mọi bản dựng trên máy recap này: <TTS_LOCK_DIR>/<máy>/slot-N (mkdir nguyên tử + file owner
+// "<pid> <ms>"), mỗi máy TTS tối đa `workers` câu cùng lúc (TTS_SLOTS ghi đè; 0 = tắt khoá); giữ trong 1 câu rồi trả.
+// Hết chỗ ở mọi máy → chờ khoá. Tiến trình chết giữa chừng → khoá dọn khi pid không còn sống / giữ quá TTS_LOCK_STALE_MIN phút.
+// Máy lỗi (hết giờ, 429/503, file rỗng) → nghỉ TTS_COOLDOWN_S giây (file <máy>/cooldown, mọi bản dựng trên máy này đều thấy),
+// câu đó chuyển ngay sang máy khác. Chỉ 1 máy: không hỏi /health, không cho nghỉ (như trước: thử lại có giãn cách).
 const os = require('node:os');
-const TTS_SLOTS = Math.max(0, Math.floor(Number(process.env.TTS_SLOTS ?? 1)) || 0);
+const TTS_SERVERS = [...new Set((process.env.TTS_URLS || TTS_URL).split(/[\s,]+/).map((u) => u.replace(/\/$/, '')).filter((u) => /^https?:\/\//.test(u)))];
+const TTS_SLOTS_ENV = process.env.TTS_SLOTS?.trim();
+const TTS_LOCK_OFF = TTS_SLOTS_ENV !== undefined && TTS_SLOTS_ENV !== '' && Number(TTS_SLOTS_ENV) === 0;
 const TTS_LOCK_DIR = process.env.TTS_LOCK_DIR || path.join(os.tmpdir(), 'recap-tts-lock');
 const TTS_LOCK_STALE_MS = Number(process.env.TTS_LOCK_STALE_MIN ?? 15) * 60_000;
+const TTS_COOLDOWN_MS = Number(process.env.TTS_COOLDOWN_S ?? 180) * 1000;
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const serverKey = (u) => u.replace(/^https?:\/\//, '').replace(/[^A-Za-z0-9.-]+/g, '_');
+const serverName = (u) => u.replace(/^https?:\/\//, '');
+/** Số câu cùng lúc tới 1 máy TTS từ máy recap này: TTS_SLOTS, không thì số workers máy TTS báo (chưa biết → 1). */
+const slotsFor = (workers) =>
+	TTS_SLOTS_ENV ? Math.max(1, Math.floor(Number(TTS_SLOTS_ENV)) || 1) : Math.max(1, Math.min(8, Math.floor(Number(workers)) || 1));
 let heldTtsSlot = null;
+const ttsUsed = new Map(); // máy → số câu đã đọc (in khi xong)
+const knownWorkers = new Map();
 
 function pidAlive(pid) {
 	try {
@@ -99,24 +115,86 @@ function ttsLockStale(dir) {
 	}
 }
 
-function acquireTtsSlot(id) {
-	if (!TTS_SLOTS) return;
-	fs.mkdirSync(TTS_LOCK_DIR, { recursive: true });
+function tryLock(dir) {
+	try {
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, 'owner'), `${process.pid} ${Date.now()}`);
+		return true;
+	} catch (e) {
+		if (e.code !== 'EEXIST') throw e;
+		if (ttsLockStale(dir)) fs.rmSync(dir, { recursive: true, force: true });
+		return false;
+	}
+}
+
+const cooldownFile = (u) => path.join(TTS_LOCK_DIR, serverKey(u), 'cooldown');
+function cooldownUntil(u) {
+	try {
+		return Number(fs.readFileSync(cooldownFile(u), 'utf8')) || 0;
+	} catch {
+		return 0;
+	}
+}
+function setCooldown(u) {
+	fs.mkdirSync(path.dirname(cooldownFile(u)), { recursive: true });
+	fs.writeFileSync(cooldownFile(u), String(Date.now() + TTS_COOLDOWN_MS));
+}
+function clearCooldown(u) {
+	if (cooldownUntil(u)) fs.rmSync(cooldownFile(u), { force: true });
+}
+
+// Hỏi /health mọi máy song song (1 tiến trình node phụ, vì build chạy đồng bộ); máy không trả kịp → 30 s sau mới hỏi lại.
+const PROBE = `const t=+process.argv[1];Promise.all(process.argv.slice(2).map(u=>fetch(u+'/health',{signal:AbortSignal.timeout(t)}).then(r=>r.ok?r.json():null).catch(()=>null))).then(a=>process.stdout.write(JSON.stringify(a)))`;
+const healthSkipUntil = new Map();
+let healthCache = { at: 0, map: new Map() };
+function probeHealth() {
+	const now = Date.now();
+	if (now - healthCache.at < 2000) return healthCache.map;
+	const ask = TTS_SERVERS.filter((u) => (healthSkipUntil.get(u) ?? 0) <= now);
+	let res = [];
+	if (ask.length)
+		try {
+			res = JSON.parse(execFileSync(process.execPath, ['-e', PROBE, '2500', ...ask], { timeout: 8000 }).toString());
+		} catch {
+			res = [];
+		}
+	const map = new Map();
+	ask.forEach((u, i) => {
+		const h = res[i];
+		if (h && typeof h === 'object') {
+			map.set(u, h);
+			knownWorkers.set(u, h.workers);
+		} else healthSkipUntil.set(u, now + 30_000);
+	});
+	healthCache = { at: Date.now(), map };
+	return map;
+}
+
+/** Chọn máy TTS rảnh nhất còn chỗ (giữ khoá 1 chỗ của máy đó) — hết chỗ thì chờ. Trả về URL máy. */
+function acquireTtsServer(id) {
 	const t0 = Date.now();
 	let lastLog = t0;
 	for (;;) {
-		for (let n = 0; n < TTS_SLOTS; n++) {
-			const dir = path.join(TTS_LOCK_DIR, `slot-${n}`);
-			try {
-				fs.mkdirSync(dir);
-				fs.writeFileSync(path.join(dir, 'owner'), `${process.pid} ${Date.now()}`);
+		const now = Date.now();
+		const health = TTS_SERVERS.length > 1 ? probeHealth() : new Map();
+		let pool = TTS_SERVERS.filter((u) => cooldownUntil(u) <= now);
+		// Mọi máy đang nghỉ → dùng máy sắp hết nghỉ nhất (không đứng chờ suông)
+		if (!pool.length) pool = [...TTS_SERVERS].sort((a, b) => cooldownUntil(a) - cooldownUntil(b)).slice(0, 1);
+		const load = (u) => {
+			const h = health.get(u);
+			return h ? ((Number(h.running) || 0) + (Number(h.waiting) || 0)) / Math.max(1, Number(h.workers) || 1) : 1e6;
+		};
+		const order = pool.map((u) => [u, load(u) + Math.random() * 1e-3]).sort((a, b) => a[1] - b[1]).map(([u]) => u);
+		for (const u of order) {
+			if (TTS_LOCK_OFF) return u;
+			fs.mkdirSync(path.join(TTS_LOCK_DIR, serverKey(u)), { recursive: true });
+			for (let n = 0; n < slotsFor(knownWorkers.get(u)); n++) {
+				const dir = path.join(TTS_LOCK_DIR, serverKey(u), `slot-${n}`);
+				if (!tryLock(dir)) continue;
 				heldTtsSlot = dir;
 				const waited = Math.round((Date.now() - t0) / 1000);
 				if (waited >= 5) console.error(`TTS: đoạn ${id} có khoá sau ${waited}s chờ`);
-				return;
-			} catch (e) {
-				if (e.code !== 'EEXIST') throw e;
-				if (ttsLockStale(dir)) fs.rmSync(dir, { recursive: true, force: true });
+				return u;
 			}
 		}
 		if (Date.now() - lastLog >= 60_000) {
@@ -132,7 +210,11 @@ function releaseTtsSlot() {
 	fs.rmSync(heldTtsSlot, { recursive: true, force: true });
 	heldTtsSlot = null;
 }
-process.on('exit', releaseTtsSlot);
+process.on('exit', () => {
+	releaseTtsSlot();
+	if (TTS_SERVERS.length > 1 && ttsUsed.size)
+		console.error(`TTS: ${[...ttsUsed].map(([u, n]) => `${serverName(u)} ${n} câu`).join(', ')}`);
+});
 
 fs.mkdirSync(WORK, { recursive: true });
 const segs = JSON.parse(fs.readFileSync(SCRIPT, 'utf8'));
@@ -222,24 +304,40 @@ function ttsServer(id, s, voice) {
 		if (fs.existsSync(out) && fs.existsSync(body) && fs.readFileSync(body, 'utf8') === request) return out;
 		fs.writeFileSync(body, request);
 		for (let attempt = 1; ; attempt++) {
+			let server = null;
 			try {
 				if (EDGE_VOICE)
 					execFileSync(EDGE_TTS, ['--voice', EDGE_VOICE, '--text', piece, '--write-media', out], { stdio: 'pipe' });
 				else {
-					// Giữ khoá đúng 1 câu; nghỉ chờ thử lại (catch bên dưới) là lúc đã trả khoá
-					acquireTtsSlot(id);
+					// Máy rảnh nhất + giữ khoá đúng 1 câu; nghỉ chờ thử lại (catch bên dưới) là lúc đã trả khoá
+					server = acquireTtsServer(id);
 					try {
-						execFileSync('curl', ['-sf', '-m', '300', '-X', 'POST', `${TTS_URL}/tts`, '-H', 'Content-Type: application/json', '--data-binary', `@${body}`, '-o', out]);
+						fs.rmSync(out, { force: true });
+						execFileSync('curl', ['-sf', '-m', '300', '-X', 'POST', `${server}/tts`, '-H', 'Content-Type: application/json', '--data-binary', `@${body}`, '-o', out], { stdio: 'pipe' });
 					} finally {
 						releaseTtsSlot();
 					}
 				}
-				if (fs.statSync(out).size > 1000) return out;
+				if (fs.statSync(out).size > 1000) {
+					if (server) {
+						clearCooldown(server);
+						ttsUsed.set(server, (ttsUsed.get(server) ?? 0) + 1);
+					}
+					return out;
+				}
 				throw new Error('empty audio');
 			} catch (e) {
-				// Máy chủ TTS dùng chung, lúc đông trả chậm / hết giờ → thử lại lâu hơn (≈ 6 lần, nghỉ tăng dần tới 60 s).
-				const tries = EDGE_VOICE ? 3 : 6;
-				if (attempt >= tries) throw new Error(`TTS failed for segment ${id}: ${e.message}`);
+				// Máy chủ TTS dùng chung, lúc đông trả chậm / hết giờ → thử lại lâu hơn (≈ 6 lần, nghỉ tăng dần tới 60 s);
+				// nhiều máy: máy lỗi nghỉ TTS_COOLDOWN_S, câu chuyển ngay sang máy khác còn chạy (không nghỉ).
+				const tries = EDGE_VOICE ? 3 : Math.max(6, 2 * TTS_SERVERS.length);
+				const why = e.status != null ? `curl ${e.status}` : e.message;
+				if (attempt >= tries) throw new Error(`TTS failed for segment ${id}: ${why}`);
+				if (server && TTS_SERVERS.length > 1) {
+					setCooldown(server);
+					const others = TTS_SERVERS.some((u) => cooldownUntil(u) <= Date.now());
+					console.error(`TTS: ${serverName(server)} lỗi (${why}) — nghỉ ${TTS_COOLDOWN_MS / 1000}s${others ? `, đoạn ${id} chuyển máy khác` : ''}`);
+					if (others) continue;
+				}
 				execFileSync('sleep', [String(Math.min(60, attempt * (EDGE_VOICE ? 5 : 15)))]);
 			}
 		}

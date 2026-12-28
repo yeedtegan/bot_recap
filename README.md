@@ -179,8 +179,10 @@ muốn về mặc định thì `uninstall` rồi `setup` lại.
 
 Env (Linux): `VIENEU_DIR`, `VIENEU_HOST`, `VIENEU_PORT`, `VIENEU_WORKERS` (số câu đọc cùng lúc, mặc định 1 — mỗi bản model ~1,5 GB RAM,
 chỉ tăng khi máy dư nhân CPU), `VIENEU_QUEUE_MAX` (200), `VIENEU_QUEUE_TIMEOUT` (0 = chờ không giới hạn).
-API không có khoá: chặn cổng bằng tường lửa nếu cần. Máy chủ thứ hai (chia tải): chạy script trên máy khác rồi đặt
-`TTS_URL=http://<máy>:8000` cho một phần worker.
+API không có khoá: chặn cổng bằng tường lửa nếu cần. Nhiều máy chủ (chia tải): chạy script trên máy khác rồi đặt cho worker
+`TTS_URLS=http://207.148.72.198:8000,http://<máy>:8000` — `build.cjs` gửi mỗi câu tới máy rảnh nhất theo `/health`
+((running + waiting) / workers), mỗi máy recap gửi tối đa `workers` câu cùng lúc tới 1 máy TTS, máy lỗi nghỉ 3 phút và câu chuyển
+máy khác. Mọi máy phải cùng model VieNeu + giọng (1 video có thể ghép câu từ nhiều máy).
 
 ## Cài đặt
 
