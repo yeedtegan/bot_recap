@@ -93,6 +93,15 @@ danh sách phát, để công khai, rồi ghi sổ. Cách này không bị giớ
 - Cài skill cho Claude Code trên máy đó: `ln -s <repo>/skills/youtube-studio-upload ~/.claude/skills/`, rồi nói với Claude
   "upload các phim recap lên YouTube" (cho Claude địa chỉ ssh của VPS bot).
 
+### Upload chuỗi short 90 giây
+
+Skill `skills/youtube-short-upload`: upload qua YouTube Studio như trên, theo sheet **từ dưới lên** (cùng thứ tự bot làm short), trong mỗi phim
+đi từ short đầu tới cuối và dừng ở short đầu tiên chưa xong. Tên phim trên YouTube = tên rút gọn tiếng Việt trong dàn ý. Danh sách phát riêng `<Tên phim> | Short`, sổ riêng
+`storage/youtube-upload/short-state.json`.
+- `npm run youtube-short`: xem phim nào đã upload / sẵn sàng / đang chờ (kèm `storage/youtube-upload/danh-sach-short.csv`).
+- `npm run -s youtube-short -- --next-json [--limit N]`, `-- --mark "<key>" --video-id <id> [--playlist-id <PL…>]`: lệnh skill dùng.
+- Cài: `ln -s <repo>/skills/youtube-short-upload ~/.claude/skills/` (cần cả `youtube-studio-upload`), rồi nói "upload short lên YouTube".
+
 ## Máy tải video gốc (fetch-server)
 
 VPS hay bị YouTube chặn ("Sign in to confirm you're not a bot") và cookie chết nhanh. Máy có IP nhà tải thay:
@@ -222,6 +231,21 @@ npm run build && npm start      # bản build
 Lên VPS từ máy này: `bash deploy/deploy.sh root@<ip> [--yt-cookies f] [--fb-cookies f]`. Lệnh này rsync repo và chạy `setup-vps.sh`.
 
 **Máy recap-worker:** cài như trên. Trong `.env` đặt `DIST_COORDINATOR_URL`, `DIST_TOKEN` (giống bot recap); tài khoản Claude tự mượn từ bot. Chạy bằng `npm run recap-worker`, hoặc bằng pm2: `pm2 start pm2.worker.config.js` (env của worker nằm trong file này). Bot điều phối: `pm2 start pm2.bot.config.js` (đọc `.env`).
+
+**recap-worker trên Windows** (chạy trong Ubuntu WSL2 bằng pm2, như VPS — skill cần bash, tesseract của Linux). PowerShell
+"Run as Administrator" trong repo:
+
+```powershell
+$env:DIST_TOKEN = "<như bot điều phối>"
+powershell -ExecutionPolicy Bypass -File scripts\windows\recap-worker-wsl.ps1 setup -CoordinatorUrl http://100.64.236.123:8791 [-Lanes 2] [-Kinds recap|short|all]
+powershell -ExecutionPolicy Bypass -File scripts\windows\recap-worker-wsl.ps1 status | logs | update | restart | stop | shell | uninstall
+```
+
+Lần đầu `setup` bật WSL rồi dừng: khởi động lại Windows, chạy lại đúng lệnh đó. Ubuntu cài vào ổ trống nhiều nhất (không phải C:,
+đổi bằng `-InstallDir`); `.wslconfig` đặt mạng `mirrored` (WSL với tới Tailscale và TTS trên chính máy), không tự tắt, `-MemoryGB` (16).
+Code trong WSL (`/root/bot_recap`) kéo từ repo Windows: `update` = `git pull` repo Windows → WSL kéo theo → `npm ci` → restart.
+Tác vụ `RecapWorkerWSL` mở WSL + `pm2 resurrect` khi đăng nhập Windows (máy cần tự đăng nhập). TTS mặc định: máy chủ TTS trên chính
+máy (tác vụ `RecapVieneuTts`) trước, rồi `207.148.72.198:8000`.
 
 Mỗi máy worker dùng file cookies riêng (`~/.config/fb-cookies.txt`, `~/.config/yt-cookies.txt` trên máy đó). Worker không chạy bot Telegram nhận cookies: link YouTube do máy tải của bot điều phối tải sẵn (xem "Máy tải video gốc"). Khi worker phải tự tải mà cookies hết phiên thì worker giữ việc và đợi; bot điều phối có máy tải sẽ rút việc đó sang máy tải, không có thì chép file cookies mới vào thư mục cookies của luồng (`~/.config/recap-cookies/<workerId>/`, in lúc khởi động) là recap chạy tiếp. Worker bị dừng khi đang đợi thì trả việc về hàng đợi cho máy khác.
 

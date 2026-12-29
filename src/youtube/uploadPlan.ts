@@ -71,9 +71,9 @@ export function filmKey(title: string): string {
 }
 
 /** YouTube cấm "<" ">" trong tiêu đề, tối đa 100 ký tự. */
-const clean = (s: string) => s.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+export const clean = (s: string) => s.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 
-function fit(text: string, suffix: string, max: number): string {
+export function fit(text: string, suffix: string, max: number): string {
   const room = max - suffix.length;
   const t = text.length > room ? `${text.slice(0, Math.max(1, room - 1)).trimEnd()}…` : text;
   return `${t}${suffix}`;
@@ -221,7 +221,7 @@ export function markUploaded(state: UploadState, films: PlanFilm[], key: string,
 }
 
 /** Ô CSV (Excel mở được tiếng Việt nhờ BOM khi ghi file). */
-const csvCell = (v: string | number) => {
+export const csvCell = (v: string | number) => {
   const s = String(v);
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };

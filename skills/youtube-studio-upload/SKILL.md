@@ -72,7 +72,11 @@ Với mỗi phim, mỗi mục `upload[]` (nhớ đợi theo mục "Nhịp thao t
      - `playlistId` có → tích chọn danh sách đúng tên `playlist.title`.
      - `playlistId` null → mở ô chọn danh sách phát, **tìm theo đúng tên `playlist.title` trước** (có thể đã tạo ở lần trước mà
        chưa ghi sổ, hoặc tạo tay): đã có → tích chọn nó, KHÔNG tạo mới. Chỉ khi không có mới "Tạo danh sách phát mới /
-       New playlist", tên = `playlist.title`, chế độ = `privacy` → Tạo → tích chọn nó → Xong.
+       New playlist", tên = `playlist.title`, chế độ = `privacy`, **"Thứ tự video mặc định" = "Ngày xuất bản (cũ nhất)"**
+       (BẮT BUỘC — danh sách phát phải chạy từ Phần 1 tới phần cuối; mặc định của Studio là "mới nhất" làm phần cuối phát trước)
+       → Tạo → tích chọn nó → Xong.
+     - Danh sách đã có mà thứ tự KHÔNG phải "Ngày xuất bản (cũ nhất)" → Studio → Danh sách phát → mở danh sách đó → chỉnh sửa →
+       đổi "Thứ tự video mặc định" thành "Ngày xuất bản (cũ nhất)" → Lưu.
      - Thấy nhiều danh sách cùng tên → chọn cái đầu, báo người dùng trong báo cáo cuối (không tự xoá).
    - Người xem: **"Không, nội dung này không dành cho trẻ em"**.
    - Các mục khác giữ mặc định.

@@ -150,6 +150,19 @@ export function parseRecapSheet(csv: string): SheetPart[] {
   return films.flatMap((f) => f.parts.map((p, k) => ({ ...p, title: f.title, partIndex: k + 1, partCount: f.parts.length })));
 }
 
+/**
+ * Thứ tự làm / upload chuỗi short: phim TỪ CUỐI danh sách lên (phim dưới cùng trước); trong 1 phim vẫn phần 1 → phần cuối để
+ * chuỗi short ra đúng thứ tự truyện. Phim = các dòng liền nhau, bắt đầu ở dòng có partIndex 1.
+ */
+export function filmsBottomUp(parts: SheetPart[]): SheetPart[][] {
+  const films: SheetPart[][] = [];
+  for (const p of parts) {
+    if (p.partIndex === 1 || !films.length) films.push([]);
+    films[films.length - 1].push(p);
+  }
+  return films.reverse();
+}
+
 /** Nhãn cho tin nhắn: dòng có nhãn [Tập …] → nhãn đó; phim nhiều link → "phần k" (theo thứ tự link trên sheet); 1 link → "". */
 export function partLabel(part: Pick<SheetPart, "partIndex" | "partCount" | "episode">): string {
   if (part.episode) return part.episode;

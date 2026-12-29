@@ -16,7 +16,7 @@ import path from "node:path";
 import type { ResultMeta } from "./api";
 import type { DistTask, FailKind } from "./taskStore";
 import { RECAP_PROVIDER, RecapSheetDispatcher, SOURCE_MISSING, type RecapItem, type RecapSheetOptions, type RecapTaskPayload } from "./recapCoordinator";
-import { fetchRecapSheet, partLabel, recapHints, type SheetPart } from "../recap/sheet";
+import { fetchRecapSheet, filmsBottomUp, partLabel, recapHints, type SheetPart } from "../recap/sheet";
 import { formatSeconds, parseShortOutline, shortContext, type ShortOutline } from "../recap/shortOutline";
 import { sourceFetcherFromEnv } from "../fetch/fetchClient";
 
@@ -65,17 +65,9 @@ export function shortDoneMessage(it: Pick<RecapItem, "title" | "episode" | "part
 }
 
 export class ShortSheetDispatcher extends RecapSheetDispatcher {
-  /**
-   * Chuỗi short lấy phim TỪ CUỐI danh sách lên (phim dưới cùng trước); trong 1 phim vẫn làm phần 1 → phần cuối để chuỗi short
-   * ra đúng thứ tự truyện. Phim = các dòng liền nhau, bắt đầu ở dòng có partIndex 1.
-   */
+  /** Phim từ cuối danh sách lên, trong 1 phim vẫn phần 1 → phần cuối (filmsBottomUp — upload short dùng cùng thứ tự). */
   protected sheetOrder(parts: SheetPart[]): SheetPart[] {
-    const films: SheetPart[][] = [];
-    for (const p of parts) {
-      if (p.partIndex === 1 || !films.length) films.push([]);
-      films[films.length - 1].push(p);
-    }
-    return films.reverse().flat();
+    return filmsBottomUp(parts).flat();
   }
 
   protected kinds(): readonly string[] {
