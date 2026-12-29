@@ -31,7 +31,7 @@ import type { CoordinatorHooks, ResultMeta } from "./api";
 import type { DistTask, FailKind, TaskStore } from "./taskStore";
 import { fetchRecapSheet, linkKey, partLabel, recapHints, type SheetPart } from "../recap/sheet";
 import type { RecapLang } from "../recap/runRecap";
-import { fetchErrorBotCheck, fetchErrorUnavailable, sourceFetcherFromEnv, type FetchJobView, type RecapSource, type SourceFetcher } from "../fetch/fetchClient";
+import { fetchErrorBotCheck, fetchErrorRateLimited, fetchErrorUnavailable, sourceFetcherFromEnv, type FetchJobView, type RecapSource, type SourceFetcher } from "../fetch/fetchClient";
 
 export const RECAP_KIND = "recap";
 export const RECAP_PROVIDER = "claude";
@@ -550,6 +550,11 @@ export class RecapSheetDispatcher {
     const last = this.botCheckWarned.get(name);
     if (last !== undefined && this.now() - last < 2 * 3600_000) return;
     this.botCheckWarned.set(name, this.now());
+    const every = Math.round((this.opts.fetcher?.retryMs ?? 600_000) / 60_000);
+    if (fetchErrorRateLimited(err)) {
+      await this.send(`⚠️ Máy tải ${name} bị YouTube giới hạn tốc độ (thường tới ~1 giờ): ${err.slice(0, 160)} — không cần làm gì, bot tự nhờ tải lại mỗi ${every} phút.`);
+      return;
+    }
     await this.send(
       `⚠️ Máy tải ${name} bị YouTube chặn (${err.slice(0, 160)}) — cần cookie cho máy tải: đặt FETCH_SERVER_COOKIES_BROWSER (trình duyệt đăng nhập tài khoản YouTube phụ) hoặc FETCH_SERVER_COOKIES trong .env máy tải rồi khởi động lại fetch-server. Bot tự nhờ tải lại mỗi ${Math.round((this.opts.fetcher?.retryMs ?? 600_000) / 60_000)} phút.`,
     );

@@ -6,7 +6,7 @@ import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { createFetchService, firefoxProfileDirs, jobIdFor, resolveCookiesBrowser, youtubeId, ytdlpCookieArgs } from "./fetchServer";
-import { MultiSourceFetcher, fetchErrorUnavailable, linkMatchesSites, sourceFetcherFromEnv } from "./fetchClient";
+import { MultiSourceFetcher, fetchErrorBotCheck, fetchErrorUnavailable, linkMatchesSites, sourceFetcherFromEnv } from "./fetchClient";
 
 /** Test server tải: yt-dlp giả (script node) — ghi file theo -o, in INFO + đường dẫn; link "gone" → lỗi video bị xoá. */
 
@@ -67,6 +67,10 @@ test("youtubeId / jobIdFor: mọi dạng link cùng video → cùng 1 việc", (
   assert.match(jobIdFor("https://www.facebook.com/reel/123"), /^u-[0-9a-f]{16}$/);
   assert.ok(fetchErrorUnavailable("ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader"));
   assert.ok(!fetchErrorUnavailable("ERROR: unable to download video data: HTTP Error 403: Forbidden"));
+  // Bị YouTube giới hạn tốc độ: câu lỗi có "Video unavailable" nhưng là lỗi tạm → tải lại, không báo video mất
+  const limited = "ERROR: [youtube] LpgU2_91otM: Video unavailable. This content isn't available, try again later. Your account has been rate-limited by YouTube for up to an hour.";
+  assert.ok(!fetchErrorUnavailable(limited));
+  assert.ok(fetchErrorBotCheck(limited));
 });
 
 test("server tải: cần token, hàng đợi 2 luồng song song, phát file có Range, lỗi yt-dlp trả nguyên văn, xoá theo yêu cầu", async () => {

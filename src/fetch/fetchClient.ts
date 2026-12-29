@@ -49,13 +49,19 @@ export interface SourceFetcher {
   retryMs?: number;
 }
 
-/** YouTube chặn máy tải vì nghi bot / bắt đăng nhập — cần cookie cho máy tải (FETCH_SERVER_COOKIES_BROWSER / FETCH_SERVER_COOKIES). */
-export function fetchErrorBotCheck(error: string | undefined): boolean {
-  return /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not find .* cookies database|failed to decrypt|HTTP Error 429/i.test(error ?? "");
+/** YouTube giới hạn tốc độ máy tải ("rate-limited… try again later") — lỗi TẠM, đợi rồi tải lại (dù câu lỗi có chữ "Video unavailable"). */
+export function fetchErrorRateLimited(error: string | undefined): boolean {
+  return /rate.limit|try again later|HTTP Error 429|too many requests/i.test(error ?? "");
 }
 
-/** Lỗi yt-dlp cho biết video gốc không còn (xoá / riêng tư / khoá) — thử lại vô ích. */
+/** YouTube chặn máy tải vì nghi bot / bắt đăng nhập / giới hạn tốc độ — cần cookie cho máy tải (FETCH_SERVER_COOKIES_BROWSER / FETCH_SERVER_COOKIES) hoặc đợi. */
+export function fetchErrorBotCheck(error: string | undefined): boolean {
+  return fetchErrorRateLimited(error) || /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not find .* cookies database|failed to decrypt/i.test(error ?? "");
+}
+
+/** Lỗi yt-dlp cho biết video gốc không còn (xoá / riêng tư / khoá) — thử lại vô ích. Bị giới hạn tốc độ thì KHÔNG tính (lỗi tạm). */
 export function fetchErrorUnavailable(error: string | undefined): boolean {
+  if (fetchErrorRateLimited(error)) return false;
   return /video unavailable|removed by the uploader|has been removed|account (?:has been |associated .* has been )?terminated|does not exist|private video|no longer available|copyright/i.test(error ?? "");
 }
 
