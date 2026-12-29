@@ -3,7 +3,16 @@ import http from "node:http";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createFetchService, DEFAULT_FORMAT, DEFAULT_MAX_RES, firefoxProfileDirs, parseCookieSources, resolveCookiesBrowser } from "../src/fetch/fetchServer";
+import {
+  createFetchService,
+  DEFAULT_FORMAT,
+  DEFAULT_MAX_RES,
+  expandFirefoxProfiles,
+  firefoxProfileDirs,
+  firefoxProfiles,
+  parseCookieSources,
+  resolveCookiesBrowser,
+} from "../src/fetch/fetchServer";
 import { ensureUserBinOnPath } from "../src/config";
 
 /**
@@ -25,7 +34,9 @@ import { ensureUserBinOnPath } from "../src/config";
  *   FETCH_SERVER_COOKIES_BROWSER  đọc cookie thẳng từ trình duyệt (yt-dlp --cookies-from-browser): chrome, "chrome:Profile 1",
  *                             firefox, safari… — trình duyệt đăng nhập sẵn tài khoản YouTube PHỤ; macOS hỏi Keychain lần đầu
  *                             → "Always Allow". Ưu tiên hơn FETCH_SERVER_COOKIES. Dùng khi YouTube báo "Sign in to confirm you're not a bot".
- *                             Không đặt biến này VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox" nếu máy có profile Firefox
+ *                             Firefox nhiều profile: "firefox:*" = mọi profile (mặc định trước), "firefox:phu" = profile tên "phu"
+                             (tên trong firefox.exe -P) — mỗi profile đăng nhập 1 tài khoản YouTube, tài khoản bị chặn / giới hạn → profile kế.
+                             Không đặt biến này VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox:*" nếu máy có profile Firefox
  *                             (Chrome / Edge trên Windows mã hoá cookie App-Bound, yt-dlp không đọc được). "none" → tắt.
  *   FETCH_SERVER_COOKIES      file cookies Netscape (tuỳ chọn — IP nhà thường không cần). NHIỀU file: phân tách "," hoặc ";",
  *                             hoặc 1 THƯ MỤC (mọi *.txt trong đó, thả file mới vào là dùng). Cùng với FETCH_SERVER_COOKIES_BROWSER
@@ -60,8 +71,10 @@ async function main(): Promise<void> {
   const dir = path.resolve(process.env.FETCH_SERVER_DIR ?? "./storage/fetch-server");
   const cookiesFile = process.env.FETCH_SERVER_COOKIES?.trim();
   // Không đặt cả FETCH_SERVER_COOKIES_BROWSER lẫn FETCH_SERVER_COOKIES → mặc định cookie Firefox (nếu máy có Firefox).
-  const cookiesBrowser = resolveCookiesBrowser(process.env.FETCH_SERVER_COOKIES_BROWSER, cookiesFile, () =>
-    firefoxProfileDirs().some((d) => fs.existsSync(d)),
+  // "firefox:*" / "firefox:<tên profile>" → đường dẫn profile Firefox thật (đọc profiles.ini).
+  const cookiesBrowser = expandFirefoxProfiles(
+    resolveCookiesBrowser(process.env.FETCH_SERVER_COOKIES_BROWSER, cookiesFile, () => firefoxProfileDirs().some((d) => fs.existsSync(d))),
+    firefoxProfiles(),
   );
   const cookieSources = parseCookieSources(cookiesBrowser, cookiesFile);
   console.log(

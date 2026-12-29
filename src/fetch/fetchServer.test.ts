@@ -5,7 +5,7 @@ import http from "node:http";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
-import { createFetchService, firefoxProfileDirs, jobIdFor, resolveCookiesBrowser, youtubeId, ytdlpCookieArgs } from "./fetchServer";
+import { cookieErrorText, createFetchService, expandFirefoxProfiles, firefoxProfileDirs, firefoxProfiles, parseFirefoxProfiles, jobIdFor, resolveCookiesBrowser, youtubeId, ytdlpCookieArgs } from "./fetchServer";
 import { MultiSourceFetcher, fetchErrorBotCheck, fetchErrorUnavailable, linkMatchesSites, sourceFetcherFromEnv } from "./fetchClient";
 
 /** Test server tải: yt-dlp giả (script node) — ghi file theo -o, in INFO + đường dẫn; link "gone" → lỗi video bị xoá. */
@@ -71,6 +71,9 @@ test("youtubeId / jobIdFor: mọi dạng link cùng video → cùng 1 việc", (
   const limited = "ERROR: [youtube] LpgU2_91otM: Video unavailable. This content isn't available, try again later. Your account has been rate-limited by YouTube for up to an hour.";
   assert.ok(!fetchErrorUnavailable(limited));
   assert.ok(fetchErrorBotCheck(limited));
+  // Máy tải: tài khoản (Firefox) bị giới hạn → đổi sang nguồn cookie kế (Chrome / file)
+  assert.ok(cookieErrorText(limited));
+  assert.ok(!cookieErrorText("ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader"));
 });
 
 test("server tải: cần token, hàng đợi 2 luồng song song, phát file có Range, lỗi yt-dlp trả nguyên văn, xoá theo yêu cầu", async () => {
@@ -323,12 +326,43 @@ test("ytdlpCookieArgs: trình duyệt ưu tiên hơn file; file → bản làm v
 test("resolveCookiesBrowser: không có cookie nào → mặc định firefox (nếu có Firefox)", () => {
   const yes = () => true;
   const no = () => false;
-  assert.equal(resolveCookiesBrowser(undefined, undefined, yes), "firefox");
-  assert.equal(resolveCookiesBrowser("", "  ", yes), "firefox");
+  assert.equal(resolveCookiesBrowser(undefined, undefined, yes), "firefox:*");
+  assert.equal(resolveCookiesBrowser("", "  ", yes), "firefox:*");
   assert.equal(resolveCookiesBrowser(undefined, undefined, no), undefined);
   assert.equal(resolveCookiesBrowser(undefined, "C:\\cookies.txt", yes), undefined);
   assert.equal(resolveCookiesBrowser("chrome:Profile 1", undefined, yes), "chrome:Profile 1");
   assert.equal(resolveCookiesBrowser("none", undefined, yes), undefined);
+});
+
+test("profile Firefox: đọc profiles.ini (mặc định trước), firefox:* → mọi profile, firefox:<tên> → đường dẫn", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ff-"));
+  const ini = [
+    "[Profile1]", "Name=phu", "IsRelative=1", "Path=Profiles/bbbb.phu", "",
+    "[Profile0]", "Name=default-release", "IsRelative=1", "Path=Profiles/aaaa.default-release", "",
+    "[Profile2]", "Name=trong", "IsRelative=1", "Path=Profiles/cccc.trong", "",
+    "[Install308046B0AF4A39CB]", "Default=Profiles/aaaa.default-release", "Locked=1", "",
+  ].join("\r\n");
+  await fs.writeFile(path.join(root, "profiles.ini"), ini);
+  const p = parseFirefoxProfiles(ini, root);
+  assert.deepEqual(p.map((x) => x.name), ["default-release", "phu", "trong"], "profile mặc định ([Install] Default=) đứng đầu");
+  assert.equal(p[1].path, path.join(root, "Profiles", "bbbb.phu"));
+  // Chỉ lấy profile có cookies.sqlite
+  for (const d of ["aaaa.default-release", "bbbb.phu"]) {
+    await fs.mkdir(path.join(root, "Profiles", d), { recursive: true });
+    await fs.writeFile(path.join(root, "Profiles", d, "cookies.sqlite"), "");
+  }
+  const list = firefoxProfiles([path.join(root, "khong-co"), root]);
+  assert.deepEqual(list.map((x) => x.name), ["default-release", "phu"]);
+  const a = `firefox:${list[0].path}`;
+  const b = `firefox:${list[1].path}`;
+  assert.equal(expandFirefoxProfiles("firefox:*", list), `${a},${b}`);
+  assert.equal(expandFirefoxProfiles("firefox:default-release, firefox:PHU", list), `${a},${b}`);
+  assert.equal(expandFirefoxProfiles("firefox:*,firefox:phu", list), `${a},${b}`, "không lặp");
+  assert.equal(expandFirefoxProfiles("firefox,chrome:Profile 1,firefox:khac", list), "firefox,chrome:Profile 1,firefox:khac");
+  assert.equal(expandFirefoxProfiles("firefox:*", []), "firefox");
+  assert.equal(expandFirefoxProfiles(undefined, list), undefined);
+  // Phân tách "1 dòng ini" tuyệt đối (IsRelative=0)
+  assert.equal(parseFirefoxProfiles("[Profile0]\nName=x\nIsRelative=0\nPath=D:\\ff\\x\nDefault=1\n", root)[0].path, "D:\\ff\\x");
 });
 
 test("firefoxProfileDirs: đường dẫn theo hệ điều hành", () => {

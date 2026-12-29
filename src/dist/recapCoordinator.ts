@@ -293,10 +293,13 @@ export class RecapSheetDispatcher {
 
   /**
    * Bỏ các link LỖI khỏi sổ → lần đọc sheet kế coi là link mới, recap lại (đọc sheet ngay, không đợi idleMs). `includeUnavailable`:
-   * cả link video gốc không còn (mặc định giữ — chạy lại vẫn lỗi, lại báo ❌ vào nhóm). Trả về số link.
+   * cả link video gốc không còn (mặc định giữ — chạy lại vẫn lỗi, lại báo ❌ vào nhóm). Link bị đánh "unavailable" nhầm vì YouTube
+   * giới hạn tốc độ máy tải (lỗi tạm — fetchErrorRateLimited) thì luôn bỏ để recap lại. Trả về số link.
    */
   retryFailed(includeUnavailable = false): number {
-    const drop = this.items().filter((it) => it.status === "failed" && (includeUnavailable || !/^unavailable\b/.test(it.error ?? "")));
+    const drop = this.items().filter(
+      (it) => it.status === "failed" && (includeUnavailable || !/^unavailable\b/.test(it.error ?? "") || fetchErrorRateLimited(it.error)),
+    );
     if (!drop.length) return 0;
     for (const it of drop) delete this.state.items[it.key];
     this.state.lastReadNew = true;

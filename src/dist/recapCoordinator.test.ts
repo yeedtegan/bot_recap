@@ -813,6 +813,20 @@ test("retryFailed: bỏ link lỗi khỏi sổ → đọc sheet lại là recap 
   assert.equal(s.disp.lookup(parts[0].link).found, false);
 });
 
+test("retryFailed: link bị đánh unavailable nhầm vì YouTube giới hạn tốc độ máy tải → luôn bỏ khỏi sổ để recap lại", async () => {
+  const parts = [part(1, "Phim A", 1, 1)];
+  const s = await setup(parts, { batch: 1 });
+  await s.disp.tick();
+  const id = recapTaskId("yt:vid1");
+  const l = await s.store.lease("w", ["claude"], [RECAP_KIND]);
+  const err = "ERROR: [youtube] vid1: Video unavailable. This content isn't available, try again later. Your account has been rate-limited by YouTube for up to an hour.";
+  await s.store.fail(id, l!.leaseToken, "unavailable", err);
+  await s.disp.hooks.onFail!(s.store.get(id)!, "unavailable", err);
+  assert.equal(s.disp.lookup(parts[0].link).status, "failed");
+  assert.equal(s.disp.retryFailed(), 1);
+  assert.equal(s.disp.lookup(parts[0].link).found, false);
+});
+
 test("đồng bộ sổ với sheet: đổi chỗ / chèn dòng → số dòng, tên, số phần trong sổ cập nhật; hàng đợi bận vẫn đồng bộ mỗi 30 phút", async () => {
   const a = [part(1, "[Tập 1-5] Phim A", 1, 1), part(2, "Phim B", 1, 2), part(3, "Phim B", 2, 2)];
   const s = await setup(a, { batch: 3 });

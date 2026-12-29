@@ -76,17 +76,100 @@ export function firefoxProfileDirs(platform: NodeJS.Platform = process.platform,
   return [path.join(home, ".mozilla", "firefox"), path.join(home, "snap", "firefox", "common", ".mozilla", "firefox")];
 }
 
+/** Thư mục gốc Firefox (chứa profiles.ini) theo hệ điều hành. */
+export function firefoxRootDirs(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
+  if (platform === "win32") return [path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), "Mozilla", "Firefox")];
+  if (platform === "darwin") return [path.join(home, "Library", "Application Support", "Firefox")];
+  return [path.join(home, ".mozilla", "firefox"), path.join(home, "snap", "firefox", "common", ".mozilla", "firefox")];
+}
+
+/** 1 profile Firefox: tên hiển thị (firefox.exe -P) + đường dẫn tuyệt đối thư mục profile. */
+export interface FirefoxProfile {
+  name: string;
+  path: string;
+}
+
+/**
+ * Đọc profiles.ini (nội dung `ini`, thư mục gốc `root`) → danh sách profile, profile MẶC ĐỊNH đứng đầu (mục [Install…] Default=,
+ * hoặc Default=1), rồi các profile khác theo thứ tự trong file.
+ */
+export function parseFirefoxProfiles(ini: string, root: string): FirefoxProfile[] {
+  const sections: Record<string, string>[] = [];
+  let cur: Record<string, string> | null = null;
+  for (const raw of ini.split(/\r?\n/)) {
+    const line = raw.trim();
+    const sec = /^\[(.+)\]$/.exec(line);
+    if (sec) {
+      cur = { __name: sec[1] };
+      sections.push(cur);
+      continue;
+    }
+    const kv = /^([^=;#]+)=(.*)$/.exec(line);
+    if (cur && kv) cur[kv[1].trim()] = kv[2].trim();
+  }
+  const installDefault = sections.find((s) => /^Install/i.test(s.__name) && s.Default)?.Default;
+  const profiles = sections
+    .filter((s) => /^Profile\d+$/i.test(s.__name) && s.Path)
+    .map((s) => ({
+      name: s.Name || s.Path,
+      rel: s.Path,
+      path: s.IsRelative === "0" ? s.Path : path.join(root, ...s.Path.split(/[\\/]/)),
+      isDefault: s.Default === "1",
+    }));
+  const rank = (p: (typeof profiles)[number]) => (installDefault ? (p.rel === installDefault ? 0 : 1) : p.isDefault ? 0 : 1);
+  return profiles
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
+    .map(({ p }) => ({ name: p.name, path: p.path }));
+}
+
+/** Các profile Firefox trên máy này có cookie (cookies.sqlite), profile mặc định đứng đầu. */
+export function firefoxProfiles(roots: string[] = firefoxRootDirs()): FirefoxProfile[] {
+  for (const root of roots) {
+    let ini: string;
+    try {
+      ini = fs.readFileSync(path.join(root, "profiles.ini"), "utf-8");
+    } catch {
+      continue;
+    }
+    const list = parseFirefoxProfiles(ini, root).filter((p) => fs.existsSync(path.join(p.path, "cookies.sqlite")));
+    if (list.length) return list;
+  }
+  return [];
+}
+
+/**
+ * Mở rộng danh sách trình duyệt cho yt-dlp theo profile Firefox (`profiles` — profile mặc định đầu tiên):
+ * - "firefox:*" (hoặc "firefox:all") → MỌI profile ("firefox:<đường dẫn>"), mặc định trước — profile phụ đăng nhập tài khoản YouTube
+ *   khác: tài khoản chính bị chặn / giới hạn tốc độ thì máy tải chuyển sang profile kế;
+ * - "firefox:<tên profile>" (tên trong firefox.exe -P, vd "phu") → "firefox:<đường dẫn profile đó>" (yt-dlp chỉ hiểu đường dẫn /
+ *   tên thư mục, không hiểu tên hiển thị);
+ * - còn lại giữ nguyên. Không đọc được profile nào → "firefox:*" thành "firefox".
+ */
+export function expandFirefoxProfiles(browsers: string | undefined, profiles: FirefoxProfile[]): string | undefined {
+  if (!browsers) return browsers;
+  const out: string[] = [];
+  for (const b of splitList(browsers)) {
+    const m = /^firefox\s*:\s*(.+)$/i.exec(b);
+    if (!m) out.push(b);
+    else if (/^(\*|all)$/i.test(m[1])) out.push(...(profiles.length ? profiles.map((p) => `firefox:${p.path}`) : ["firefox"]));
+    else out.push(`firefox:${profiles.find((p) => p.name.toLowerCase() === m[1].toLowerCase())?.path ?? m[1]}`);
+  }
+  return [...new Set(out)].join(",");
+}
+
 /**
  * Trình duyệt lấy cookie (FETCH_SERVER_COOKIES_BROWSER) khi chạy máy tải:
  * - có đặt → dùng đúng giá trị đó ("none" / "off" → không đọc trình duyệt);
- * - không đặt VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox" nếu máy có profile Firefox (Chrome / Edge trên Windows mã hoá
+ * - không đặt VÀ không có FETCH_SERVER_COOKIES → mặc định "firefox:*" (MỌI profile Firefox, profile mặc định trước — xem
+ *   expandFirefoxProfiles) nếu máy có profile Firefox (Chrome / Edge trên Windows mã hoá
  *   cookie kiểu App-Bound, yt-dlp không đọc được — Firefox thì đọc được kể cả khi đang mở); không có Firefox → không dùng cookie.
  */
 export function resolveCookiesBrowser(browser: string | undefined, files: string | undefined, firefoxInstalled: () => boolean): string | undefined {
   const b = browser?.trim();
   if (b) return /^(none|off|false|0)$/i.test(b) ? undefined : b;
   if (files?.trim()) return undefined;
-  return firefoxInstalled() ? "firefox" : undefined;
+  return firefoxInstalled() ? "firefox:*" : undefined;
 }
 
 /** Danh sách nguồn cookie: trình duyệt trước, rồi file (thư mục → mọi *.txt, theo tên). */
@@ -108,9 +191,12 @@ export function parseCookieSources(browsers?: string, files?: string): CookieSou
   return out;
 }
 
-/** Lỗi do cookie / YouTube chặn phiên này → đổi sang nguồn cookie khác có thể được. */
+/**
+ * Lỗi do cookie / YouTube chặn phiên này → đổi sang nguồn cookie khác có thể được. Gồm cả "Your account has been rate-limited…
+ * try again later" (YouTube giới hạn TÀI KHOẢN đang dùng ~1 giờ — vd Firefox lỗi thì chuyển sang Chrome / file cookie kế).
+ */
 export function cookieErrorText(stderr: string): boolean {
-  return /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not (find|copy) .*cookie|failed to decrypt|cookies are no longer valid|HTTP Error 429/i.test(stderr);
+  return /confirm you.re not a bot|sign in to confirm|cookies-from-browser or --cookies|could not (find|copy) .*cookie|failed to decrypt|cookies are no longer valid|HTTP Error 429|rate.limited|try again later/i.test(stderr);
 }
 
 const cookieKey = (s: CookieSource) => (s.kind === "browser" ? `browser:${s.browser}` : `file:${s.file}`);

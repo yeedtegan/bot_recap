@@ -21,8 +21,11 @@
   Log: storage\fetch-server-logs\fetch-server.log (quá 10 MB → đổi thành .1).
 
   Cookie trên Windows: Chrome / Edge từ bản 127 mã hoá cookie kiểu mới (App-Bound) — yt-dlp thường KHÔNG đọc được
-  (--cookies-from-browser chrome lỗi). Dùng Firefox (-CookiesBrowser firefox, đăng nhập tài khoản YouTube PHỤ trên Firefox) hoặc
-  file cookies.txt (-CookiesFile).
+  (--cookies-from-browser chrome lỗi "Failed to decrypt with DPAPI"). Dùng Firefox hoặc file cookies.txt (-CookiesFile).
+  Nhiều tài khoản YouTube: mỗi tài khoản 1 PROFILE Firefox (firefox.exe -P → Create Profile, mở profile đó đăng nhập YouTube).
+  Mặc định (không -CookiesBrowser / -CookiesFile) máy tải dùng MỌI profile Firefox, profile mặc định trước: tài khoản bị YouTube
+  chặn / giới hạn tốc độ → tự chuyển profile kế (nghỉ 60 phút). Chọn profile theo tên: -CookiesBrowser "firefox:default-release,firefox:phu";
+  mọi profile: -CookiesBrowser "firefox:*". Thêm profile mới → restart để máy tải đọc lại.
 #>
 param(
   [Parameter(Position = 0)]

@@ -137,7 +137,10 @@ cài Node / yt-dlp / ffmpeg (winget) nếu thiếu, `npm ci`, ghi `FETCH_SERVER_
 giữ cũ hoặc tự tạo), mở tường lửa, tạo tác vụ `RecapFetchServer`, rồi in dòng khai cho `fetch-servers.json`. Mặc định chạy khi đăng
 nhập; `-AtStartup` chạy khi bật máy (không cần đăng nhập, nhưng không đọc được cookie trình duyệt — dùng `-CookiesFile`). Chrome / Edge
 trên Windows mã hoá cookie kiểu App-Bound nên yt-dlp thường không đọc được: dùng Firefox hoặc file cookies. Không đặt
-`FETCH_SERVER_COOKIES_BROWSER` lẫn `FETCH_SERVER_COOKIES` → máy tải tự dùng cookie **Firefox** (nếu máy có Firefox; `none` → tắt). Log:
+`FETCH_SERVER_COOKIES_BROWSER` lẫn `FETCH_SERVER_COOKIES` → máy tải tự dùng cookie của **mọi profile Firefox** (`firefox:*`, profile mặc định
+trước; `none` → tắt). **Nhiều tài khoản YouTube**: mỗi tài khoản 1 profile Firefox (`firefox.exe -P` → Create Profile → mở profile đó
+đăng nhập YouTube, rồi `fetch-server.ps1 restart`) — tài khoản đang dùng bị chặn / giới hạn tốc độ ("rate-limited… try again later")
+thì máy tải tự chuyển sang profile kế. Chọn profile theo tên: `FETCH_SERVER_COOKIES_BROWSER=firefox:default-release,firefox:phu`. Log:
 `storage\fetch-server-logs\fetch-server.log`.
 
 YouTube báo `Sign in to confirm you're not a bot` ở máy tải → cho máy tải đọc cookie thẳng từ trình duyệt (luôn là cookie mới nhất,
